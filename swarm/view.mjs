@@ -145,6 +145,9 @@ export class View {
       const f = document.createElement("div");
       f.className = "f";
       n.appendChild(f);
+    } else if (it.kind === "line") {
+      n.className = "it l";
+      n.innerHTML = '<svg width="1" height="1"><path fill="none"/></svg>';
     } else {
       n.className = "it t";
       prepText(it);
@@ -221,6 +224,18 @@ export class View {
     if (n.style.display === "none") n.style.display = "";
     const w = it.draw ? it.draw.w : it.w;
     const h = it.draw ? it.draw.h : it.h;
+    if (it.kind === "line") {
+      n.style.transform = `translate(${it.x + it.dx}px,${it.y + it.dy}px)`;
+      const pts = it.pts.slice(0, it.placed);
+      const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ") + (it.shut ? " Z" : "");
+      const path = n.firstChild.firstChild;
+      path.setAttribute("d", d);
+      path.setAttribute("stroke", it.stroke);
+      path.setAttribute("stroke-width", it.sw);
+      path.setAttribute("stroke-linecap", "square");
+      if (it.dash) path.setAttribute("stroke-dasharray", it.dash);
+      return;
+    }
     let tf = `translate(${it.x + it.dx}px,${it.y + it.dy}px)`;
     n.style.transform = tf;
     n.style.width = w + "px";
@@ -270,6 +285,49 @@ export class View {
     if (it.fade !== it._fade) {
       it._fade = it.fade;
       n.style.opacity = String(it.fade);
+    }
+  }
+
+  // 最新显现字符的世界坐标（打字光标跟字用）。shown=0 或不可测时返回 null。
+  caretWorldPos(it) {
+    const content = it.live;
+    if (!it.shown || !content) return null;
+    const last = it._last;
+    if (!last || !last.parentNode) return null;
+    try {
+      const range = document.createRange();
+      if (last.nodeType === 3) {
+        // 文本节点：第 shown 个字符在该节点内的偏移
+        let left = it.shown;
+        let tn = null;
+        for (const u of it.units) {
+          if (u.t) {
+            if (left <= u.len) {
+              tn = u.t;
+              break;
+            }
+            left -= u.len;
+          } else if (left > 0) {
+            left -= u.len; // 内联元素占 1
+          }
+        }
+        if (!tn) {
+          range.selectNodeContents(last);
+        } else {
+          range.setStart(tn, Math.max(0, left - 1));
+          range.setEnd(tn, left);
+        }
+      } else {
+        range.selectNodeContents(last);
+      }
+      const r = range.getBoundingClientRect();
+      if (!r || (!r.width && !r.height)) return null;
+      const vp = this.vp;
+      const sx = r.left - vp.ox + vp.sx;
+      const sy = r.top - vp.oy + vp.sy;
+      return { x: sx + r.width / 2, y: sy + r.height / 2 };
+    } catch {
+      return null;
     }
   }
 

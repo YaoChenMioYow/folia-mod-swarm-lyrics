@@ -15,6 +15,7 @@ export class Engine {
     this.vp = view.vp;
     this.density = opts.density || 1;
     this.items = null;
+    this.editLines = new Set();
     this.tasks = [];
     this.guides = [];
     this.cursors = [];
@@ -133,6 +134,9 @@ export class Engine {
       const ax = it.align === "center" ? it.tb.w * (1 - s) / 2 : 0;
       return { x: it.tb.x + it.dx + ax, y: it.tb.y + it.dy, w: it.tb.w * s, h: h * s };
     }
+    if (it.kind === "line") {
+      return { x: it.x + it.dx, y: it.y + it.dy, w: it.w, h: it.h };
+    }
     return {
       x: it.x + it.dx,
       y: it.y + it.dy,
@@ -160,12 +164,14 @@ export class Engine {
     );
   }
 
-  // 可领任务：等待态 + deps 全 done + 世界任务已进滚动 frontier
+  // 可领任务：等待态 + deps 全 done + 世界任务已进滚动 frontier + 间隙装饰到点
   available() {
     const out = [];
     for (const t of this.tasks) {
       if (t.state !== "wait") continue;
       if (t.layer === "world" && t.gate > this.frontier) continue;
+      const nb = t.spec && t.spec.notBefore;
+      if (nb != null && this.songTime < nb) continue;
       let ok = true;
       for (const d of t.deps)
         if (d.state !== "done") {
@@ -343,7 +349,9 @@ export class Engine {
     }
 
     // 全部已解锁任务完成：全体转入 flock（跟随当前句中心）
-    const allSettled = this.tasks.every((t) => t.state === "done" || (t.layer === "world" && t.gate > this.frontier));
+    const allSettled = this.tasks.every(
+      (t) => t.state === "done" || (t.layer === "world" && t.gate > this.frontier) || (t.spec && t.spec.notBefore != null && this.songTime < t.spec.notBefore),
+    );
     if (!this.flocking && this.started && this.waitCount === 0 && allSettled) {
       for (const c of this.cursors)
         if (!c.task && !c.follow) {
@@ -611,7 +619,8 @@ export class Engine {
   }
 
   // 逐字跟唱打字：charTimes 驱动 shown（时间到哪个字符就显到哪），
-  // 无词级时间戳时退回打字机节奏（原版 type）。
+  // 光标每步 moveTo 到最新字符的实际屏幕位置（字由鼠标「写」出来）。
+  // 无词级时间戳时退回打字机节奏（同样跟字）。
   *typeK(it, c) {
     const ct = it.charTimes;
     const N = it.total;
@@ -620,7 +629,7 @@ export class Engine {
       return;
     }
     let shown = it.shown;
-    // 等行开始唱（首字符时间）——不硬等：拉框已经花了一些时间
+    let lastPt = null;
     while (shown < N) {
       const target = this.shownAtTime(ct, this.songTime);
       if (target > shown) {
@@ -628,11 +637,19 @@ export class Engine {
         shown = target;
         it.shown = shown;
         bump(it);
+        // 跟字：光标飞到最新字符位置（渲染滞后一帧，读上一帧测量值足够顺滑）
+        const pt = this.view.caretWorldPos(it);
+        if (pt && (!lastPt || Math.hypot(pt.x - lastPt.x, pt.y - lastPt.y) > 2)) {
+          lastPt = pt;
+          yield* this.moveTo(c, pt, { speed: 2.4 });
+        }
       } else if (this.songTime > ct[N - 1].end + 0.4) {
         // 唱完了还没打完（掉队）：快速补上
         shown = N;
         it.shown = N;
         bump(it);
+        const pt = this.view.caretWorldPos(it);
+        if (pt) yield* this.moveTo(c, pt, { speed: 3 });
         break;
       } else {
         yield 0.016;
@@ -654,7 +671,7 @@ export class Engine {
     return n;
   }
 
-  // 打字机节奏（无词级时间戳时的回退，原版 type 原样）
+  // 打字机节奏（无词级时间戳时的回退，同样跟字）
   *type(it, c) {
     const N = it.total;
     const k = clamp(70 / Math.max(1, N), 0.06, 1);
@@ -674,6 +691,8 @@ export class Engine {
       if (c && this.sfx && i > it.shown) this.sfx.key(this.scr(c).x, this.vp.vw, c.id, i - it.shown, /\s/.test(it.seq.slice(it.shown, i)) ? 1 : 0);
       it.shown = i;
       bump(it);
+      const pt = this.view.caretWorldPos(it);
+      if (pt) yield* this.moveTo(c, pt, { speed: 2.4 });
     }
   }
 
@@ -713,8 +732,40 @@ export class Engine {
         return this.drawText(c, s.it, s.snap || null, !!s.grow);
       case "guide":
         return this.dragGuide(c, s.g);
+      case "line":
+        return this.drawLine(c, s.it);
     }
     return this.wait(0.1);
+  }
+
+  // pen 工具画装饰线（句间花纹）：锚点逐个 click，橡皮筋跟随
+  *drawLine(c, it) {
+    c.shape = "pen-add";
+    yield* this.moveTo(c, it.pts[0]);
+    yield* this.click(c);
+    it.vis = true;
+    it.edit = true;
+    it.placed = 1;
+    it.owner = c;
+    bump(it);
+    this.editLines.add(it);
+    c.shape = "pen";
+    for (let i = 1; i < it.pts.length; i++) {
+      yield* this.moveTo(c, it.pts[i], { bend: rand(-0.03, 0.03) });
+      yield* this.click(c);
+      it.placed = i + 1;
+      bump(it);
+      yield* this.wait(rand(0.04, 0.12));
+    }
+    it.owner = null;
+    bump(it);
+    yield* this.moveTo(c, { x: c.x + rand(14, 30), y: c.y + rand(10, 24) }, { speed: 1.4 });
+    yield* this.wait(0.3);
+    it.edit = false;
+    this.editLines.delete(it);
+    it.done = true;
+    bump(it);
+    this.sfxPlace("line", it);
   }
 
   // 拉框结束点：大框不把光标拖出屏幕
@@ -781,8 +832,17 @@ export class Engine {
     }
     if (grow) it.scale = Math.min(1, 18 / it.fs);
     const b0 = this.bounds(it);
+    // 未轮到唱的行不拉框：光标先飞过去悬停等待，等行首时间临近再进入拉框
     c.shape = "cross";
     yield* this.moveTo(c, { x: b0.x, y: b0.y });
+    const waitStart = it.charTimes && it.charTimes.length ? it.charTimes[0].start : null;
+    if (waitStart != null) {
+      // 拉框提前 0.35s 才开始（之前只悬停）；期间让出帧
+      while (this.songTime < waitStart - 0.35) {
+        yield 0.016;
+        if (c.y < this.viewTop - 60 || c.y > this.viewBot + 60) return; // 滚走了：放弃任务
+      }
+    }
     const lineH = Math.min(b0.h, it.lh * it.scale);
     if (b0.w < 140 && it.tb.h < it.lh * 1.6) {
       yield* this.click(c);

@@ -10,6 +10,7 @@ export const STYLE = `
 .world{position:absolute;left:0;top:0;will-change:transform}
 .layer{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .it{position:absolute;left:0;top:0;transform-origin:0 0}
+.it.l svg{position:absolute;left:0;top:0;overflow:visible}
 .it.t{color:var(--fg,#f4f4f5);white-space:pre-wrap;word-break:break-word}
 .r{background-color:var(--ph,#D9D9D9);transition:background-color .22s ease,border-radius .22s ease}
 .r.st{background-color:transparent}

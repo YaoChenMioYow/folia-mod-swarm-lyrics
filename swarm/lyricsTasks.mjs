@@ -195,9 +195,105 @@ export function buildBlueprint(lines, W, H, opts = {}) {
     }
   }
 
+  // 句间隙装饰花纹（pen 画线）：并进 items/tasks
+  for (const d of buildDecorations(lines, items, lineTop, W, H, opts)) {
+    items.push(d.item);
+    tasks.push(d.task);
+  }
+
   tasks.sort((a, b) => a.y - b.y);
   const docH = y + Math.round(H * 0.5); // 尾部留白（最后一行能滚到视口中部）
   return { items, tasks, guides, docW: W, docH, lineTop };
+}
+
+/**
+ * 句间隙装饰花纹（pen 工具画线）：间隔 >2.5s 的行间空隙画一个小花纹。
+ * 形态随机：波浪线 / 圆圈 / 星形折线 / 下划双线。
+ */
+export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
+  const out = [];
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const gap = lines[i + 1].start - lines[i].end;
+    if (gap < 2.5) continue;
+    const top = lineTop.get(lines[i].index);
+    const cy = top + H * 0.09; // 行间空隙中部
+    const cx = W / 2 + rand(-W * 0.18, W * 0.18);
+    const accent = opts.accent || "#0D99FF";
+    const kind = Math.floor(rand(0, 4));
+    let pts = [];
+    let shut = false;
+    let dash;
+    const s = clamp(H * 0.03, 16, 34); // 花纹尺度
+    if (kind === 0) {
+      // 波浪线
+      const n = 8;
+      for (let k = 0; k <= n; k++) pts.push({ x: cx - s * 1.6 + (s * 3.2 * k) / n, y: cy + Math.sin((k / n) * Math.PI * 2.5) * s * 0.5 });
+    } else if (kind === 1) {
+      // 圆圈（12 边近似）
+      for (let k = 0; k <= 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        pts.push({ x: cx + Math.cos(a) * s, y: cy + Math.sin(a) * s });
+      }
+      shut = true;
+    } else if (kind === 2) {
+      // 星形折线（5 角星连线）
+      for (let k = 0; k <= 5; k++) {
+        const a = -Math.PI / 2 + ((k * 4) / 5) * Math.PI * 2;
+        pts.push({ x: cx + Math.cos(a) * s, y: cy + Math.sin(a) * s });
+      }
+      dash = "4 3";
+    } else {
+      // 下划双线
+      pts = [
+        { x: cx - s * 1.5, y: cy },
+        { x: cx + s * 1.5, y: cy },
+        { x: cx + s * 1.5, y: cy + s * 0.22 },
+        { x: cx - s * 1.2, y: cy + s * 0.22 },
+      ];
+    }
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    const it = {
+      kind: "line",
+      layer: "world",
+      key: `deco-${i}`,
+      x,
+      y,
+      w: Math.max(...xs) - x,
+      h: Math.max(...ys) - y,
+      dx: 0,
+      dy: 0,
+      pts,
+      placed: 0,
+      shut,
+      stroke: accent,
+      sw: 1.6,
+      dash,
+      vis: false,
+      edit: false,
+      done: false,
+      v: 0,
+      rv: -1,
+      fade: 1,
+    };
+    const task = {
+      id: `deco-${lines[i].index}`,
+      y: Math.round(cy),
+      layer: "world",
+      unlockTime: 0,
+      dur: 1.2,
+      deps: [],
+      state: "wait",
+      doneAt: null,
+      // 在间隙开始后才开始画
+      spec: { type: "line", it, notBefore: lines[i].end + gap * 0.35 },
+    };
+    out.push({ item: it, task });
+    it.task = task;
+  }
+  return out;
 }
 
 /** 第一行附带的标题卡（歌名框）：一个 rect item。 */

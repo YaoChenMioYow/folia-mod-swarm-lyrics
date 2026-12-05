@@ -96,16 +96,20 @@ console.log("# buildBlueprint 整曲单列布局");
   ]);
   const bp = buildBlueprint(lines, 1000, 600, { accent: "#0D99FF", fg: "#f4f4f5" });
   const textTasks = bp.tasks.filter((t) => t.spec.type === "text");
-  ok(bp.items.length === lines.length, "每行一个 item（无分幕，整曲一次）");
-  ok(textTasks.length === bp.items.length, "每行一个 text task（guide 另算）");
-  ok(bp.items.every((it) => it.kind === "text" && it.layer === "world"), "items 全为 world 层 text");
-  const ys = bp.items.map((it) => it.y);
+  const texts = bp.items.filter((it) => it.kind === "text");
+  const decos = bp.items.filter((it) => it.kind === "line");
+  ok(texts.length === lines.length, `每行一个 text item（got ${texts.length}）`);
+  ok(textTasks.length === lines.length, "每行一个 text task（guide/deco 另算）");
+  ok(decos.length >= 1, `句间隙装饰花纹已生成（got ${decos.length}）`);
+  ok(decos.every((d) => d.pts.length >= 4 && d.task && d.task.spec.notBefore > 0), "花纹有锚点/task/notBefore 时机");
+  ok(texts.every((it) => it.kind === "text" && it.layer === "world"), "text items 全为 world 层");
+  ok(texts.every((it) => it.charTimes && Array.isArray(it.charTimes)), "charTimes 数组存在");
+  const ys = texts.map((it) => it.y);
   ok(ys.every((y, i) => i === 0 || y > ys[i - 1]), "行 y 单调递增（单列不重叠）");
   ok(ys[ys.length - 1] > 600, `整曲总高超出单屏（滚动世界生效，got ${ys[ys.length - 1]}）`);
   ok(bp.docH > ys[ys.length - 1], "docH 覆盖尾行+留白");
   ok(bp.lineTop instanceof Map && bp.lineTop.size === lines.length, "lineTop 索引完整");
-  ok(bp.items.every((it) => it.charTimes && it.charTimes.length === 0 || Array.isArray(it.charTimes)), "charTimes 数组存在");
-  ok(bp.items.every((it) => it.tb.x >= -60 && it.tb.x + it.tb.w <= 1060), "行横向在容器内（容差 60）");
+  ok(bp.items.filter((it) => it.kind === "text").every((it) => it.tb.x >= -60 && it.tb.x + it.tb.w <= 1060), "行横向在容器内（容差 60）");
 }
 
 // ---------------------------------------------------------- buildTitleCard
