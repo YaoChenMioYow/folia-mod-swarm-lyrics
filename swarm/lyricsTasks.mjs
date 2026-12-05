@@ -9,6 +9,7 @@
 //   { kind:'text', full:<div>, tb:{x,y,w,h}, fs, lh, align, x,y,w,h, op, fade, layer:'world' }
 
 import { rand, clamp } from "./util.mjs";
+import { DECOR_STYLES, styleOf, pickDecor, makeDecor, hash01, hr, hi } from "./decor.mjs";
 
 const LEAD = 0.6; // 提前解锁量（行顶进视口下沿前多久开始拉框）
 const MAX_ROW_W = 0.66; // 行最大宽度占比
@@ -323,193 +324,129 @@ export function buildBlueprint(lines, W, H, opts = {}) {
 }
 
 /**
- * 句间隙装饰花纹（pen 工具画线）：间隔 >2.5s 的行间空隙画一个小花纹。
- * 形态随机：波浪线 / 圆圈 / 星形折线 / 下划双线。
+ * 句间隙装饰（v2.0 堆料）：行间隔 >2.2s 的空隙画一个装饰形态。
+ * 形态由 decor.mjs 的 25 种池按构图风格抽取（几何线框/设计标注/设计工具/文字/氛围）。
  */
 export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
   const out = [];
+  const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
+  const styleName = opts.decorStyle && opts.decorStyle !== "random" ? opts.decorStyle : pickStyle(opts.seed);
+  const st = styleOf(styleName);
+  const labels = opts.decorLabels !== false;
   for (let i = 0; i + 1 < lines.length; i++) {
     const gap = lines[i + 1].start - lines[i].end;
-    if (gap < 2.5) continue;
+    if (gap < 2.2) continue;
     const top = lineTop.get(lines[i].index);
-    const cy = top + H * 0.09; // 行间空隙中部
-    const cx = W / 2 + rand(-W * 0.18, W * 0.18);
-    const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
-    const kind = Math.floor(rand(0, 4));
-    let pts = [];
-    let shut = false;
-    let dash;
-    const s = clamp(H * 0.03, 16, 34); // 花纹尺度
-    if (kind === 0) {
-      // 波浪线
-      const n = 8;
-      for (let k = 0; k <= n; k++) pts.push({ x: cx - s * 1.6 + (s * 3.2 * k) / n, y: cy + Math.sin((k / n) * Math.PI * 2.5) * s * 0.5 });
-    } else if (kind === 1) {
-      // 圆圈（12 边近似）
-      for (let k = 0; k <= 12; k++) {
-        const a = (k / 12) * Math.PI * 2;
-        pts.push({ x: cx + Math.cos(a) * s, y: cy + Math.sin(a) * s });
-      }
-      shut = true;
-    } else if (kind === 2) {
-      // 星形折线（5 角星连线）
-      for (let k = 0; k <= 5; k++) {
-        const a = -Math.PI / 2 + ((k * 4) / 5) * Math.PI * 2;
-        pts.push({ x: cx + Math.cos(a) * s, y: cy + Math.sin(a) * s });
-      }
-      dash = "4 3";
-    } else {
-      // 下划双线
-      pts = [
-        { x: cx - s * 1.5, y: cy },
-        { x: cx + s * 1.5, y: cy },
-        { x: cx + s * 1.5, y: cy + s * 0.22 },
-        { x: cx - s * 1.2, y: cy + s * 0.22 },
-      ];
-    }
-    const xs = pts.map((p) => p.x);
-    const ys = pts.map((p) => p.y);
-    const x = Math.min(...xs);
-    const y = Math.min(...ys);
-    const it = {
-      kind: "line",
-      layer: "world",
-      key: `deco-${i}`,
-      x,
-      y,
-      w: Math.max(...xs) - x,
-      h: Math.max(...ys) - y,
-      dx: 0,
-      dy: 0,
-      pts,
-      placed: 0,
-      shut,
-      stroke: pickColor(pal, rand(0, 1)),
-      sw: 1.6,
-      dash,
-      vis: false,
-      edit: false,
-      done: false,
-      v: 0,
-      rv: -1,
-      fade: 1,
-    };
+    const cy = top + H * 0.1;
+    const cx = W / 2 + hr(opts.seed, i, 601, -W * 0.3, W * 0.3);
+    const s = clamp(H * 0.028, 13, 30);
+    const kind = pickDecor(styleName, opts.seed, i, 1);
+    const d = makeDecor(kind, {
+      s, seed: opts.seed, i,
+      col: pickColor(pal, hash01(opts.seed, i, 602)),
+      col2: pickColor(pal, hash01(opts.seed, i, 603)),
+      mono: st.mono, labels, style: styleName,
+    });
+    if (!d) continue;
+    const it = decorItem(d, {
+      key: `deco-${lines[i].index}`, x: cx - d.w / 2, y: cy - d.h / 2,
+      stroke: pickColor(pal, hash01(opts.seed, i, 604)), sw: st.sw, glow: st.glow, dash: st.dash,
+    });
     const task = {
       id: `deco-${lines[i].index}`,
-      y: Math.round(cy),
-      layer: "world",
-      unlockTime: 0,
-      dur: 1.2,
-      deps: [],
-      state: "wait",
-      doneAt: null,
-      // 在间隙开始后才开始画
-      spec: { type: "line", it, notBefore: lines[i].end + gap * 0.35 },
+      y: Math.round(cy), layer: "world", unlockTime: 0, dur: 1.0, deps: [],
+      state: "wait", doneAt: null,
+      spec: { type: "decor", it, notBefore: lines[i].end + gap * 0.3 },
     };
-    out.push({ item: it, task });
     it.task = task;
+    out.push({ item: it, task });
   }
   return out;
 }
 
 /**
- * 空闲装饰池：在歌词行之间的空白处与画面边缘铺一批小花纹（pen 画线）。
- * 这些任务优先级最低（spec.idle=true），光标没字可建时就去搭它们；
- * 一旦出现字任务，光标会立刻让位。数量按画面面积估计。
+ * 空闲装饰池（v2.0 堆料）：沿整曲世界在左右两栏铺装饰形态，
+ * 形态/配色/尺寸都按 seed + 槽位确定性抽取（seek 不洗牌）。
  */
 export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
   const out = [];
   const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
+  const styleName = opts.decorStyle && opts.decorStyle !== "random" ? opts.decorStyle : pickStyle(opts.seed);
+  const st = styleOf(styleName);
+  const labels = opts.decorLabels !== false;
   const docH = opts.docH || Math.max(...lineTop.values(), H) + H;
-  // 歌词占据的纵向带（避免压字）
-  const bands = items
-    .filter((x) => x.kind === "text")
-    .map((x) => ({ top: x.y - 20, bottom: x.y + x.h + 20 }));
+  const bands = items.filter((x) => x.kind === "text").map((x) => ({ top: x.y - 22, bottom: x.y + x.h + 22 }));
   const free = (y) => !bands.some((b) => y > b.top && y < b.bottom);
-  const want = clamp(Math.round((W * docH) / 160000), 8, 30);
+  const density = opts.decorDensity == null ? 1 : opts.decorDensity;
+  if (density <= 0) return out; // 装饰关闭
+  const want = clamp(Math.round(((W * docH) / 78000) * density), 10, Math.round(52 * density) || 52);
+
   let guard = 0;
-  while (out.length < want && guard++ < want * 16) {
-    const side = Math.random() < 0.5 ? 0 : 1;
-    const x = side === 0 ? rand(W * 0.03, W * 0.17) : rand(W * 0.83, W * 0.97);
-    const y = rand(60, docH - 80);
-    if (!free(y)) continue;
-    const kind = Math.floor(rand(0, 5));
-    const s = clamp(H * 0.022, 10, 24);
-    let pts = [];
-    let shut = false;
-    let dash;
-    if (kind === 0) {
-      pts = [
-        { x: x, y: y - s * 0.7 },
-        { x: x + s * 0.8, y: y + s * 0.5 },
-        { x: x - s * 0.8, y: y + s * 0.5 },
-      ];
-      shut = true;
-    } else if (kind === 1) {
-      const n = 6;
-      for (let k = 0; k <= n; k++) pts.push({ x: x - s + (s * 2 * k) / n, y: y + Math.sin((k / n) * Math.PI * 2) * s * 0.35 });
-    } else if (kind === 2) {
-      pts = [
-        { x: x - s * 0.7, y: y - s * 0.7 },
-        { x: x + s * 0.7, y: y - s * 0.7 },
-        { x: x + s * 0.7, y: y + s * 0.7 },
-        { x: x - s * 0.7, y: y + s * 0.7 },
-      ];
-      shut = true;
-    } else if (kind === 3) {
-      pts = [
-        { x: x - s * 0.6, y },
-        { x: x + s * 0.6, y },
-      ];
-      dash = "2 2";
-    } else {
-      for (let k = 0; k < 4; k++) {
-        const px = x - s * 0.8 + k * s * 0.5;
-        pts.push({ x: px, y: y - s * 0.6 }, { x: px + s * 0.35, y: y + s * 0.6 });
-      }
-    }
-    const xs = pts.map((q) => q.x);
-    const ys = pts.map((q) => q.y);
-    const bx = Math.min(...xs);
-    const by = Math.min(...ys);
-    const it = {
-      kind: "line",
-      layer: "world",
-      key: `idle-${out.length}`,
-      x: bx,
-      y: by,
-      w: Math.max(...xs) - bx,
-      h: Math.max(...ys) - by,
-      dx: 0,
-      dy: 0,
-      pts,
-      placed: 0,
-      shut,
-      stroke: pickColor(pal, rand(0, 1)),
-      sw: 1.2,
-      dash,
-      vis: false,
-      edit: false,
-      done: false,
-      v: 0,
-      rv: -1,
-      fade: 0.5,
-    };
+  let slot = 0;
+  while (out.length < want && guard++ < want * 20) {
+    const h0 = hash01(opts.seed, slot, 700);
+    const side = h0 < 0.5 ? 0 : 1;
+    const x = side === 0 ? hr(opts.seed, slot, 701, W * 0.02, W * 0.19) : hr(opts.seed, slot, 702, W * 0.81, W * 0.98);
+    const y = hr(opts.seed, slot, 703, 50, docH - 60);
+    if (!free(y)) { slot++; continue; }
+    const s = clamp(H * hr(opts.seed, slot, 704, 0.016, 0.036), 10, 34);
+    const kind = pickDecor(styleName, opts.seed, slot, 2);
+    const d = makeDecor(kind, {
+      s, seed: opts.seed, i: slot,
+      col: pickColor(pal, hash01(opts.seed, slot, 705)),
+      col2: pickColor(pal, hash01(opts.seed, slot, 706)),
+      mono: st.mono, labels, style: styleName,
+    });
+    if (!d) { slot++; continue; }
+    const it = decorItem(d, {
+      key: `idle-${out.length}`, x, y,
+      stroke: pickColor(pal, hash01(opts.seed, slot, 707)),
+      sw: st.sw * 0.86, glow: st.glow * 0.7, dash: st.dash, fade: 0.5,
+    });
     const task = {
       id: `idle-${out.length}`,
-      y: Math.round(y),
-      layer: "world",
-      unlockTime: 0,
-      dur: 0.8,
-      deps: [],
-      state: "wait",
-      doneAt: null,
-      spec: { type: "line", it, idle: true },
+      y: Math.round(y), layer: "world", unlockTime: 0, dur: 0.8, deps: [],
+      state: "wait", doneAt: null,
+      spec: { type: "decor", it, idle: true },
     };
     it.task = task;
     out.push({ item: it, task });
+    slot++;
   }
   return out;
+}
+
+/** 把形态数据包成 world 层 item */
+function decorItem(d, o) {
+  return {
+    kind: "decor",
+    layer: "world",
+    key: o.key,
+    x: Math.round(o.x),
+    y: Math.round(o.y),
+    w: d.w,
+    h: d.h,
+    parts: d.parts,          // 多图元（view.renderParts 渲染）
+    pts: [],                 // 兼容：引擎用 parts 算锚点
+    placed: 0,
+    grow: 0,                 // 0→1 生长（最后一段 dashoffset）
+    stroke: o.stroke,
+    sw: o.sw || 1.4,
+    glow: o.glow || 0,
+    dash: o.dash || null,
+    dx: 0, dy: 0,
+    vis: false,
+    done: false,
+    fade: o.fade == null ? 0.72 : o.fade,
+    v: 0,
+    rv: -1,
+  };
+}
+
+/** 整曲风格（未指定时按 seed 抽一个）*/
+function pickStyle(seed) {
+  const names = Object.keys(DECOR_STYLES);
+  return names[hi(seed, 3, 800, 0, names.length - 1)];
 }
 
 /** 第一行附带的标题卡（歌名框）：一个 rect item。 */

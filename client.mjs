@@ -21,6 +21,9 @@ const DEFAULTS = {
   speed: "1",
   textColor: "#f4f4f5",
   accent: "#0D99FF",
+  decorStyle: "random",
+  decorDensity: 1,
+  decorLabels: true,
 };
 
 const SETTINGS = [
@@ -52,12 +55,47 @@ const SETTINGS = [
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
+    key: "decorStyle", type: "select", defaultValue: DEFAULTS.decorStyle,
+    options: [
+      { value: "random", label: { "zh-CN": "随机（每首不同）", en: "Random (per song)" } },
+      { value: "blueprint", label: { "zh-CN": "蓝图 Blueprint", en: "Blueprint" } },
+      { value: "neon", label: { "zh-CN": "霓虹 Neon", en: "Neon" } },
+      { value: "paper", label: { "zh-CN": "手绘 Paper", en: "Paper" } },
+      { value: "hud", label: { "zh-CN": "HUD", en: "HUD" } },
+    ],
+    label: { "zh-CN": "装饰风格", en: "Decor style" },
+    description: { "zh-CN": "光标空闲时搭的装饰形态与线感。", en: "Shape language for idle decorations." },
+    group: { "zh-CN": "装饰", en: "Decoration" },
+  },
+  {
+    key: "decorDensity", type: "number", min: 0, max: 2, step: 0.1, defaultValue: DEFAULTS.decorDensity,
+    label: { "zh-CN": "装饰密度", en: "Decor density" },
+    description: { "zh-CN": "0 = 关闭装饰。", en: "0 disables decorations." },
+    group: { "zh-CN": "装饰", en: "Decoration" },
+  },
+  {
+    key: "decorLabels", type: "boolean", defaultValue: DEFAULTS.decorLabels,
+    label: { "zh-CN": "标注文字", en: "Annotation labels" },
+    description: { "zh-CN": "尺寸/坐标/角度等设计标注数字。", en: "Dimension, coordinate and angle labels." },
+    group: { "zh-CN": "装饰", en: "Decoration" },
+  },
+  {
     key: "sound", type: "boolean", defaultValue: DEFAULTS.sound,
     label: { "zh-CN": "合成音效", en: "Synth sound" },
     description: { "zh-CN": "打字机与玻璃钢琴（E 大调五声音阶），随光标声像。默认关。", en: "Typewriter clicks and a glass piano, panned to the cursors. Off by default." },
     group: { "zh-CN": "音效", en: "Sound" },
   },
 ];
+
+// 歌曲身份 → 确定性 seed（同曲每次重建得到同一套装饰构图）
+const songSeed = (key) => {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h >>> 0) || 1;
+};
 
 const songKeyOf = (song) => {
   if (!song) return "";
@@ -133,6 +171,16 @@ const mountStage = (folium, container, ctx) => {
     host.style.setProperty("--fg", fg);
     host.style.setProperty("--ph", daylight ? "#D9D9DE" : "#3B3D42");
     view.stage.classList.toggle("daylight", Boolean(daylight));
+    // 四边环辉光：用主题强调色（三层同心，浓度递降）
+    if (view.edge) {
+      const a = /^#[0-9a-fA-F]{6}$/.test(String(themeOf().accent)) ? themeOf().accent : "#0D99FF";
+      const rgb = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16).toString(16).padStart(2, "0")).join(",");
+      const ch = a.slice(1);
+      const r = parseInt(ch.slice(0, 2), 16), g = parseInt(ch.slice(2, 4), 16), bb = parseInt(ch.slice(4, 6), 16);
+      view.edge.style.setProperty("--edge-core", `rgba(${r},${g},${bb},${daylight ? 0.28 : 0.5})`);
+      view.edge.style.setProperty("--edge-mid", `rgba(${r},${g},${bb},${daylight ? 0.12 : 0.2})`);
+      view.edge.style.setProperty("--edge-wide", `rgba(${r},${g},${bb},${daylight ? 0.06 : 0.1})`);
+    }
     const v = view.vignette;
     if (v) {
       v.style.background = daylight
@@ -157,6 +205,10 @@ const mountStage = (folium, container, ctx) => {
     const tasks = [];
     const bp = buildBlueprint(linesNorm, view.W, view.H, {
       accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale, daylight,
+      seed: songSeed(songKeyOf(ctx.song)),
+      decorStyle: settings.decorStyle,
+      decorDensity: Number(settings.decorDensity) || 0,
+      decorLabels: settings.decorLabels !== false,
       palette: buildPalette({ fg, accent, secondary, wordColors }),
     });
     items.push(...bp.items);
@@ -238,6 +290,11 @@ const mountStage = (folium, container, ctx) => {
 
   ctx.onFrame && ctx.onFrame((ts) => {
     if (disposed) return;
+    // 单帧异常不能中断渲染链（cinerama playbook：paint 抛错会断开订阅）
+    try { frameTick(ts); } catch (err) { console.warn("[swarm-lyrics] frame:", err); }
+  });
+
+  function frameTick(ts) {
     const display = ctx.getDisplay ? ctx.getDisplay() : {};
     const showText = display.showText !== false;
     root.style.visibility = showText ? "visible" : "hidden";
@@ -297,7 +354,7 @@ const mountStage = (folium, container, ctx) => {
       lastPaused = paused;
       if (sfx) sfx.setOn(!!settings.sound && !paused);
     }
-  });
+  }
 
   // 跨句校准 + seek：句切换/暂停翻转时把打字进度按播放时钟落位
   ctx.onLyricTime && ctx.onLyricTime((time) => {

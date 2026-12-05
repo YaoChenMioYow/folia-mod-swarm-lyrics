@@ -47,7 +47,7 @@ const ctx = {
     accentColor: "#ff5c8a",
     wordColors: ["#ff5c8a", "#c084fc", "#7dd3fc", "#fbbf24"],
   }),
-  getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "#0D99FF" }),
+  getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "", decorStyle: "random", decorDensity: 1.4, decorLabels: true }),
   getDisplay: () => ({ showText: true }),
   onFrame: (fn) => { frameFns.push(fn); },
   onLyricTime: () => {},
@@ -60,6 +60,7 @@ const frameFns = [];
 let nowSec = 10.4;
 let lineIx = 2;
 
+// harness 调试口由模组内部提供（生产版无）；此处通过 window 桥
 const mod = await import("./client.mjs");
 const fakeFolium = {
   registries: {
@@ -81,14 +82,14 @@ function tick(t) {
   const dt = Math.min(0.05, (t - last) / 1000);
   last = t;
   nowSec += dt * 2.2; // 加速播放
-  if (nowSec > 15.2) { nowSec = 15.2; }
+  if (nowSec > 40) { nowSec = 40; }
   lineIx = nowSec >= 12.2 ? 3 : nowSec >= 8 ? 2 : nowSec >= 4 ? 1 : 0;
   for (const fn of frameFns) fn(t);
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
 // 10 秒后定格（加速 2.2x 覆盖 intro + 4 行构建 + 滚动）
-setTimeout(() => { nowSec = 15.2; lineIx = 3; document.getElementById("note").textContent = "READY"; }, 10000);
+setTimeout(() => { document.getElementById("note").textContent = "READY"; }, 10000);
 </script>
 </body>
 </html>

@@ -134,7 +134,7 @@ export class Engine {
       const ax = it.align === "center" ? it.tb.w * (1 - s) / 2 : 0;
       return { x: it.tb.x + it.dx + ax, y: it.tb.y + it.dy, w: it.tb.w * s, h: h * s };
     }
-    if (it.kind === "line") {
+    if (it.kind === "line" || it.kind === "decor") {
       return { x: it.x + it.dx, y: it.y + it.dy, w: it.w, h: it.h };
     }
     return {
@@ -182,6 +182,10 @@ export class Engine {
       } else if (sp.idle) {
         // 空闲装饰：有可建的字时一律让位（字任务优先）
         if (this.tasks.some((q) => q.state === "wait" && q.spec && q.spec.type === "char" && (q.spec.singAt == null || this.songTime >= q.spec.singAt - 0.6) && q.gate <= this.frontier)) continue;
+        // 并发上限：按「光标实际持有」统计（task.state 可能因 seek 释放而滞留 active）
+        if (this.cursors.filter((c) => c.task && c.task.spec && c.task.spec.idle).length >= 4) continue;
+        // 只领视口附近的装饰（远处等滚过去）
+        if (t.y < this.viewTop - 200 || t.y > this.viewBot + 200) continue;
       }
       let ok = true;
       for (const d of t.deps)
@@ -239,14 +243,20 @@ export class Engine {
     this.songTime = time;
     const bot = Number.isFinite(targetSy) ? targetSy + this.vp.vh : this.viewBot;
     const releaseCursor = (t) => {
-      if (t.state === "active")
-        for (const c of this.cursors)
-          if (c.task === t) {
-            c.task = null;
-            c.gen = null;
-            c.ov = null;
-            c.shape = "arrow";
-          }
+      const held = this.cursors.filter((c) => c.task === t);
+      if (held.length) {
+        for (const c of held) {
+          c.task = null;
+          c.gen = null;
+          c.ov = null;
+          c.shape = "arrow";
+        }
+        // 任务被强行释放：复位等待，避免滞留 active 阻塞并发上限
+        if (t.state === "active") {
+          t.state = "wait";
+          this.waitCount++;
+        }
+      }
     };
     for (const t of this.tasks) {
       const sp = t.spec || {};
@@ -433,6 +443,15 @@ export class Engine {
         c.y += vp.oy - vp.sy;
       }
       c.gen = this.run(c, t);
+    }
+
+    // 安全网：active 任务若已无任何光标持有（被释放/离场带走），复位为 wait
+    for (const t of this.tasks) {
+      if (t.state !== "active") continue;
+      if (!this.cursors.some((c) => c.task === t)) {
+        t.state = "wait";
+        this.waitCount++;
+      }
     }
 
     for (const c of [...this.cursors]) {
@@ -698,6 +717,8 @@ export class Engine {
         return this.dragGuide(c, s.g);
       case "line":
         return this.drawLine(c, s.it);
+      case "decor":
+        return this.drawDecor(c, s.it);
     }
     return this.wait(0.1);
   }
@@ -850,6 +871,62 @@ export class Engine {
     it.done = true;
     bump(it);
     this.sfxPlace("line", it);
+  }
+
+  // 装饰多图元构建（v2.0）：pen 光标依次飞过每个图元的关键锚点，
+  // 每飞一段就把 placed 推进一格，最后一段用 grow 做 dashoffset 生长。
+  *drawDecor(c, it) {
+    const parts = it.parts || [];
+    if (!parts.length) return;
+    // 每个 part 取一个代表锚点（屏幕坐标由 item 偏移折算）
+    const anchors = parts.map((p) => this.anchorOf(it, p)).filter(Boolean);
+    if (!anchors.length) return;
+    c.shape = "pen-add";
+    yield* this.moveTo(c, anchors[0], { speed: 1.8 });
+    yield* this.click(c);
+    it.vis = true;
+    it.placed = 1;
+    bump(it);
+    c.shape = "pen";
+    for (let i = 1; i < anchors.length; i++) {
+      yield* this.moveTo(c, anchors[i], { bend: rand(-0.02, 0.02), speed: 2.1 });
+      it.placed = i + 1;
+      bump(it);
+      if (Math.random() < 0.5) yield* this.click(c);
+      yield* this.wait(rand(0.03, 0.08));
+    }
+    // 最后一段生长（dashoffset 0→1）
+    c.shape = "arrow";
+    it.grow = 0;
+    let k = 0;
+    const dur = 0.32;
+    while (k < 1) {
+      k = Math.min(1, k + (yield) / dur);
+      it.grow = easeOut(k);
+      bump(it);
+    }
+    it.grow = 1;
+    it.done = true;
+    bump(it);
+    yield* this.moveTo(c, { x: c.x + rand(14, 28), y: c.y + rand(8, 20) }, { speed: 1.6 });
+    if (this.sfx) this.sfx.place("guide", this.scr(c).x, this.scr(c).y, 1, 1, this.vp.vw, this.vp.vh, 0);
+  }
+
+  // 图元的代表锚点（世界坐标）
+  anchorOf(it, p) {
+    const ox = it.x + it.dx;
+    const oy = it.y + it.dy;
+    if (p.kind === "path" && p.pts && p.pts.length) {
+      const mid = p.pts[Math.floor(p.pts.length / 2)];
+      return { x: ox + mid.x, y: oy + mid.y };
+    }
+    if (p.kind === "circle") return { x: ox + p.cx, y: oy + p.cy };
+    if (p.kind === "rect") return { x: ox + p.x + p.w / 2, y: oy + p.y + p.h / 2 };
+    if (p.kind === "line") return { x: ox + (p.x1 + p.x2) / 2, y: oy + (p.y1 + p.y2) / 2 };
+    if (p.kind === "arc") return { x: ox + p.cx + Math.cos((p.a0 + p.a1) / 2) * p.r, y: oy + p.cy + Math.sin((p.a0 + p.a1) / 2) * p.r };
+    if (p.kind === "text") return { x: ox + p.x, y: oy + p.y };
+    if (p.kind === "dots" && p.pts && p.pts.length) return { x: ox + p.pts[0].x, y: oy + p.pts[0].y };
+    return null;
   }
 
   // 拉框结束点：大框不把光标拖出屏幕

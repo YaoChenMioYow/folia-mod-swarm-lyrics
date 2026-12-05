@@ -10,6 +10,15 @@ import { cursorSVG, HOT, RULER, BLUE, RED, f1 } from "./util.mjs";
 // 文本 item 逐字符拆分：units 记每个文本节点/内联盒，reveal(n) 控制前 n 个字符可见。
 const ATOMIC = new Set(["img", "br", "svg", "video", "canvas", "iframe", "object", "embed"]);
 
+// 圆弧路径（角度用弧度，0 在三点钟方向）
+function arcPath(cx, cy, r, a0, a1) {
+  const p0 = [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r];
+  const p1 = [cx + Math.cos(a1) * r, cy + Math.sin(a1) * r];
+  const large = Math.abs(a1 - a0) > Math.PI ? 1 : 0;
+  const sweep = a1 > a0 ? 1 : 0;
+  return `M${p0[0].toFixed(1)} ${p0[1].toFixed(1)} A${r.toFixed(1)} ${r.toFixed(1)} 0 ${large} ${sweep} ${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
+}
+
 function wsOf(node, root) {
   for (let n = node; n && n !== root; n = n.parentNode) {
     const ws = n.style && n.style.whiteSpace;
@@ -109,6 +118,8 @@ export class View {
     root.innerHTML = `<style>${STYLE}</style>
 <div class="stage">
   <div class="grid"></div>
+  <div class="edge"></div>
+  <div class="scan"></div>
   <div class="dust"></div>
   <div class="port">
     <div class="world"></div>
@@ -134,6 +145,8 @@ export class View {
     this.rulers = $(".rulers");
     this.vignette = $(".vignette");
     this.grid = $(".grid");
+    this.edge = $(".edge");
+    this.scan = $(".scan");
     this.dustEl = $(".dust");
     this.trailsEl = $(".trails");
     this.cursorTrails = new Map(); // id → 近若干帧位置
@@ -157,9 +170,10 @@ export class View {
       const f = document.createElement("div");
       f.className = "f";
       n.appendChild(f);
-    } else if (it.kind === "line") {
+    } else if (it.kind === "line" || it.kind === "decor") {
       n.className = "it l";
-      n.innerHTML = '<svg width="1" height="1"><path fill="none"/></svg>';
+      n.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;";
+      n.innerHTML = '<svg width="1" height="1" overflow="visible" style="position:absolute;left:0;top:0;overflow:visible"></svg>';
     } else {
       n.className = "it t";
     }
@@ -235,16 +249,35 @@ export class View {
     if (n.style.display === "none") n.style.display = "";
     const w = it.draw ? it.draw.w : it.w;
     const h = it.draw ? it.draw.h : it.h;
-    if (it.kind === "line") {
+    if (it.kind === "line" || it.kind === "decor") {
       n.style.transform = `translate(${it.x + it.dx}px,${it.y + it.dy}px)`;
-      const pts = it.pts.slice(0, it.placed);
+      const svg = n.firstChild;
+      // 多图元渲染（学 cinerama：辉光层与描边层分离，渐变/圆/文字/标注）
+      // parts: [{kind:'path'|'circle'|'rect'|'line'|'text'|'arc', ...}]
+      const parts = it.parts || null;
+      if (parts) {
+        const placed = it.placed == null ? parts.length : it.placed;
+        const vis = parts.slice(0, placed);
+        // 用 figKey 缓存：只有 parts 集合或 placed 变化才重建
+        const figKey = `${placed}|${it.grow == null ? "" : it.grow.toFixed(3)}|${it.done ? 1 : 0}`;
+        if (n._figKey !== figKey) {
+          n._figKey = figKey;
+          svg.innerHTML = this.renderParts(it, vis, placed);
+        }
+        return;
+      }
+      // 兼容旧的单折线数据
+      const pts = (it.pts || []).slice(0, it.placed);
       const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ") + (it.shut ? " Z" : "");
-      const path = n.firstChild.firstChild;
-      path.setAttribute("d", d);
-      path.setAttribute("stroke", it.stroke);
-      path.setAttribute("stroke-width", it.sw);
-      path.setAttribute("stroke-linecap", "square");
-      if (it.dash) path.setAttribute("stroke-dasharray", it.dash);
+      const path = (svg.firstChild && svg.firstChild.firstChild) || svg.firstChild;
+      if (path && path.setAttribute) {
+        path.setAttribute("d", d);
+        path.setAttribute("stroke", it.stroke || "#0D99FF");
+        path.setAttribute("stroke-width", it.sw || 1.4);
+        path.setAttribute("stroke-linecap", "square");
+        path.setAttribute("fill", "none");
+        if (it.dash) path.setAttribute("stroke-dasharray", it.dash);
+      }
       return;
     }
     let tf = `translate(${it.x + it.dx}px,${it.y + it.dy}px)`;
@@ -358,6 +391,62 @@ export class View {
     }
   }
 
+  // 多图元 SVG 生成器（装饰用）。学 cinerama：
+  // - 辉光层（粗描边 + 低 alpha）在下、实描边层在上，两层永不互相裁剪
+  // - 支持渐变描边 / 虚线 / 圆 / 矩形 / 圆弧 / 标注文字
+  renderParts(it, parts, placed) {
+    const gid = `g${it.key || Math.random().toString(36).slice(2, 8)}`;
+    const glow = it.glow == null ? 0 : it.glow;
+    const sw = it.sw || 1.4;
+    const dash = it.dash ? ` stroke-dasharray="${it.dash}"` : "";
+    let defs = "";
+    let body = "";
+    let halo = "";
+    // 生长进度：最后一个 part 用 dashoffset 表现「正在画」
+    const growing = it.grow != null && it.grow < 1;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const isLast = i === parts.length - 1;
+      const col = p.color || it.stroke || "#0D99FF";
+      // 最后一段生长：按 grow 比例截断
+      const drawAttr = isLast && growing ? ` pathLength="1" stroke-dasharray="1" stroke-dashoffset="${(1 - it.grow).toFixed(4)}"` : dash;
+      const common = `stroke="${p.grad ? `url(#${gid}-g)` : col}" stroke-width="${p.sw || sw}" fill="${p.fill || "none"}" stroke-linecap="round" stroke-linejoin="round" opacity="${p.op == null ? 1 : p.op}"${drawAttr}`;
+      if (p.grad && !defs) {
+        defs = `<defs><linearGradient id="${gid}-g" x1="0" y1="0" x2="1" y2="1">` +
+          `<stop offset="0" stop-color="${p.grad[0]}"/><stop offset="0.55" stop-color="${p.grad[1] || p.grad[0]}"/><stop offset="1" stop-color="${p.grad[2] || p.grad[0]}"/>` +
+          `</linearGradient></defs>`;
+      }
+      let el = "";
+      if (p.kind === "path") {
+        const d = p.pts.map((q, k) => `${k ? (p.curve ? "Q" : "L") : "M"}${f1(q.x)} ${f1(q.y)}${p.curve && q.cx != null ? ` ${f1(q.cx)} ${f1(q.cy)}` : ""}`).join(" ") + (p.shut ? " Z" : "");
+        el = `<path d="${d}" ${common}/>`;
+      } else if (p.kind === "circle") {
+        el = `<circle cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.r)}" ${common}/>`;
+      } else if (p.kind === "rect") {
+        el = `<rect x="${f1(p.x)}" y="${f1(p.y)}" width="${f1(p.w)}" height="${f1(p.h)}" rx="${p.rx || 0}" ${common}/>`;
+      } else if (p.kind === "line") {
+        el = `<line x1="${f1(p.x1)}" y1="${f1(p.y1)}" x2="${f1(p.x2)}" y2="${f1(p.y2)}" ${common}/>`;
+      } else if (p.kind === "arc") {
+        el = `<path d="${arcPath(p.cx, p.cy, p.r, p.a0, p.a1)}" ${common}/>`;
+      } else if (p.kind === "text") {
+        el = `<text x="${f1(p.x)}" y="${f1(p.y)}" fill="${col}" font-size="${p.fs || 10}" ` +
+          `font-family="${p.mono ? "ui-monospace,SFMono-Regular,Consolas,monospace" : "Inter,system-ui,sans-serif"}" ` +
+          `font-weight="${p.fw || 600}" letter-spacing="${p.ls || 0.04}em" opacity="${p.op == null ? 0.9 : p.op}" ` +
+          `${p.anchor ? `text-anchor="${p.anchor}"` : ""}>${p.text}</text>`;
+      } else if (p.kind === "dots") {
+        el = (p.pts || []).map((q) => `<circle cx="${f1(q.x)}" cy="${f1(q.y)}" r="${p.r || 1.3}" fill="${col}" opacity="${p.op == null ? 0.85 : p.op}"/>`).join("");
+      }
+      body += el;
+      // 辉光层：同形状粗描边、低 alpha 叠在下面（永不裁剪）
+      if (glow > 0 && p.kind !== "text" && p.kind !== "dots") {
+        halo += el.replace(/stroke-width="[^"]*"/, `stroke-width="${((p.sw || sw) + glow * 5).toFixed(1)}"`)
+          .replace(/opacity="[^"]*"/, `opacity="${(glow * 0.22).toFixed(3)}"`)
+          .replace(/stroke-dasharray="[^"]*"/, "");
+      }
+    }
+    return defs + halo + body;
+  }
+
   renderCursors(E) {
     const vp = E.vp;
     const seen = new Set();
@@ -407,7 +496,9 @@ export class View {
         this.cursorTrails.set(c.id, t);
       }
       const last = t.pts[t.pts.length - 1];
-      // 只在移动足够远时记点（避免抖动累积）
+      // 只在移动足够远时记点（避免抖动累积）；
+      // 跳变超过 90px（新任务远距离瞬移/重生）就清空轨迹，避免拉出跨屏长射线
+      if (last && Math.hypot(X - last.x, Y - last.y) > 42) t.pts.length = 0;
       if (!last || Math.hypot(X - last.x, Y - last.y) > 7) t.pts.push({ x: X, y: Y, t: now });
       while (t.pts.length > 9) t.pts.shift();
       // 清掉过老的点（停住时尾巴自然消失）

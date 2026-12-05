@@ -26,6 +26,13 @@ export const STYLE = `
 .cursor svg{position:absolute;overflow:visible;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.28))}
 .rulers{position:absolute;inset:0;pointer-events:none}
 .vignette{position:absolute;inset:0;pointer-events:none;z-index:1}
+/* 屏面 chrome（学 cinerama）：扫描线 + 四边环辉光 */
+.scan{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:.28;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.055) 0px,rgba(255,255,255,.055) 1px,transparent 1px,transparent 3px)}
+.stage.daylight .scan{background:repeating-linear-gradient(to bottom,rgba(0,0,0,.05) 0px,rgba(0,0,0,.05) 1px,transparent 1px,transparent 3px);opacity:.34}
+/* 四边环辉光：三层同心（亮芯 / 中层 / 外层），偏移恒 0 */
+.edge{position:absolute;inset:0;pointer-events:none;z-index:1;box-shadow:inset 0 0 calc(var(--band,10vh)*0.22) var(--edge-core,rgba(13,153,255,.55)),inset 0 0 calc(var(--band,10vh)*0.5) var(--edge-mid,rgba(13,153,255,.22)),inset 0 0 calc(var(--band,10vh)*0.5) var(--edge-wide,rgba(13,153,255,.12));opacity:.9}
+.stage.daylight .edge{opacity:.62}
+
 /* Figma 式点阵画布：极淡的点网格 + 径向遮罩，只在中心可见 */
 .grid{position:absolute;inset:0;pointer-events:none;z-index:0;background-image:radial-gradient(rgba(255,255,255,.10) 1px,transparent 1px);background-size:26px 26px;-webkit-mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);opacity:.55;transition:opacity .6s ease}
 .grid.dim{opacity:.22}.stage.daylight .grid{background-image:radial-gradient(rgba(0,0,0,.09) 1px,transparent 1px);opacity:.5}
