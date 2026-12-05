@@ -2,8 +2,8 @@
 // 保留：光标物理 follow（Boids-ish orbit）、任务调度 available/pick/step、
 //       generator 原语 wait/moveTo/click/type/idle/leave、编排 drawText/drawBox/dragGuide。
 // 改造：滚动世界（vp.sx/sy 由 client 随播放进度推进），任务解锁 = 行顶进入视口下沿
-//       （滚动 frontier，即原版 gate 语义）；typeK（逐字跟唱）按 charTimes 时间驱动
-//       字符显现；seekTo(time) 按播放进度直接校准各行状态。
+//       （滚动 frontier，即原版 gate 语义）；文字由 crosshair 拉框后整体「构建」
+//       （clip 扫描 + 模糊转清晰）；seekTo(time) 按播放进度校准各行的构建进度。
 // 删除：duplicate/editText/restyle（歌词无重复组件场景）、时间 gate。
 // 原作：Swarm by Joel Califa；移植底本 swarm-rebuild。
 
@@ -164,21 +164,31 @@ export class Engine {
     );
   }
 
-  // 可领任务：等待态 + deps 全 done + 世界任务已进滚动 frontier + 间隙装饰到点
+  // 可领任务：等待态 + deps 全 done + 世界任务已进滚动 frontier + 装饰到点
+  // 文本行另加节流：距行首 >2.2s 不放行、同刻最多放行 2 行——避免一屏光标待命扎堆
   available() {
     const out = [];
+    let textOut = 0;
     for (const t of this.tasks) {
       if (t.state !== "wait") continue;
       if (t.layer === "world" && t.gate > this.frontier) continue;
       const nb = t.spec && t.spec.notBefore;
       if (nb != null && this.songTime < nb) continue;
+      if (t.spec && t.spec.type === "text") {
+        const singAt = t.spec.singAt;
+        if (singAt != null && this.songTime < singAt - 2.2) continue;
+        if (textOut >= 2) continue;
+      }
       let ok = true;
       for (const d of t.deps)
         if (d.state !== "done") {
           ok = false;
           break;
         }
-      if (ok) out.push(t);
+      if (ok) {
+        out.push(t);
+        if (t.spec && t.spec.type === "text") textOut++;
+      }
     }
     return out;
   }
@@ -245,23 +255,17 @@ export class Engine {
       // deps 未 done 的任务不强行补（参考线等其依赖行完成后由流程自然处理）
       const depsReady = t.deps.every((d) => d.state === "done");
       if (!below && !notYet && t.state !== "done" && (depsReady || t.deps.length === 0)) {
-        // 已到达视口区但未完成：按时间决定打字进度
-        if (it.kind === "text" && it.charTimes && it.charTimes.length) {
+        // 已到达视口区但未完成：按「构建」进度落位（不是逐字打字）
+        if (it.kind === "text") {
           const ct = it.charTimes;
-          let shown = 0;
-          // 二分找当前时间已显的字符数
-          let lo = 0, hi = ct.length;
-          while (lo < hi) {
-            const mid = (lo + hi) >> 1;
-            if (ct[mid].start <= time) { shown = mid + 1; lo = mid + 1; }
-            else hi = mid;
-          }
-          it.shown = shown;
-          it.editing = shown > 0 && shown < ct.length && time >= ct[0].start && time <= ct[ct.length - 1].end + 0.5;
-          if (shown >= ct.length) {
-            it.editing = false;
-            it.vis = true;
-            it.styled = true;
+          const span = ct && ct.length ? ct[ct.length - 1].end - ct[0].start : 2;
+          const startT = ct && ct.length ? ct[0].start : time;
+          const progress = span > 0 ? clamp((time - startT) / span, 0, 1) : 1;
+          it.vis = true;
+          it.editing = false;
+          it.shown = it.total;
+          it.reveal = progress >= 1 ? 1 : Math.max(0.001, progress);
+          if (progress >= 1) {
             it.done = true;
             if (t.state !== "done") {
               releaseCursor(t);
@@ -269,19 +273,16 @@ export class Engine {
               t.doneAt = this.time;
               this.doneCount++;
             }
-          } else if (shown > 0) {
-            it.vis = true;
-            // 行已开唱但未打完：让一个空闲光标去接着打
-            if (t.state === "wait") {
-              const idle = this.cursors.find((c) => !c.task && !c.leaving && !c.follow && !c.gen);
-              if (idle) {
-                t.state = "active";
-                this.waitCount--;
-                idle.task = t;
-                idle.worked = true;
-                idle.idleFor = 0;
-                idle.gen = this.run(idle, t);
-              }
+          } else if (t.state === "wait") {
+            // 行已开唱未构建完：派空闲光标去收尾（它会立即补完）
+            const idle = this.cursors.find((c) => !c.task && !c.leaving && !c.follow && !c.gen);
+            if (idle) {
+              t.state = "active";
+              this.waitCount--;
+              idle.task = t;
+              idle.worked = true;
+              idle.idleFor = 0;
+              idle.gen = this.finishBuild(idle, t);
             }
           }
           bump(it);
@@ -304,6 +305,7 @@ export class Engine {
         t.state = "wait";
         if (it.kind === "text") {
           it.shown = 0;
+          it.reveal = 0;
           it.editing = false;
           it.vis = false;
           it.done = false;
@@ -618,45 +620,6 @@ export class Engine {
     yield* this.wait(0.07);
   }
 
-  // 逐字跟唱打字：charTimes 驱动 shown（时间到哪个字符就显到哪），
-  // 光标每步 moveTo 到最新字符的实际屏幕位置（字由鼠标「写」出来）。
-  // 无词级时间戳时退回打字机节奏（同样跟字）。
-  *typeK(it, c) {
-    const ct = it.charTimes;
-    const N = it.total;
-    if (!ct || ct.length !== N || N === 0) {
-      yield* this.type(it, c);
-      return;
-    }
-    let shown = it.shown;
-    let lastPt = null;
-    while (shown < N) {
-      const target = this.shownAtTime(ct, this.songTime);
-      if (target > shown) {
-        if (c && this.sfx) this.sfx.key(this.scr(c).x, this.vp.vw, c.id, Math.min(3, target - shown), /\s/.test(it.seq.slice(shown, target)) ? 1 : 0);
-        shown = target;
-        it.shown = shown;
-        bump(it);
-        // 跟字：光标飞到最新字符位置（渲染滞后一帧，读上一帧测量值足够顺滑）
-        const pt = this.view.caretWorldPos(it);
-        if (pt && (!lastPt || Math.hypot(pt.x - lastPt.x, pt.y - lastPt.y) > 2)) {
-          lastPt = pt;
-          yield* this.moveTo(c, pt, { speed: 2.4 });
-        }
-      } else if (this.songTime > ct[N - 1].end + 0.4) {
-        // 唱完了还没打完（掉队）：快速补上
-        shown = N;
-        it.shown = N;
-        bump(it);
-        const pt = this.view.caretWorldPos(it);
-        if (pt) yield* this.moveTo(c, pt, { speed: 3 });
-        break;
-      } else {
-        yield 0.016;
-      }
-    }
-  }
-
   shownAtTime(ct, time) {
     let lo = 0;
     let hi = ct.length;
@@ -669,31 +632,6 @@ export class Engine {
       } else hi = mid;
     }
     return n;
-  }
-
-  // 打字机节奏（无词级时间戳时的回退，同样跟字）
-  *type(it, c) {
-    const N = it.total;
-    const k = clamp(70 / Math.max(1, N), 0.06, 1);
-    let budget = 0;
-    let i = it.shown;
-    while (i < N) {
-      budget += (yield) * this.tempo;
-      while (i < N && budget > 0) {
-        const ch = it.seq[i];
-        let d = rand(0.012, 0.04);
-        if (ch === " ") d += rand(0, 0.03);
-        if (ch === "\n") d += 0.1;
-        if (Math.random() < 0.025) d += rand(0.08, 0.2);
-        budget -= d * k;
-        i++;
-      }
-      if (c && this.sfx && i > it.shown) this.sfx.key(this.scr(c).x, this.vp.vw, c.id, i - it.shown, /\s/.test(it.seq.slice(it.shown, i)) ? 1 : 0);
-      it.shown = i;
-      bump(it);
-      const pt = this.view.caretWorldPos(it);
-      if (pt) yield* this.moveTo(c, pt, { speed: 2.4 });
-    }
   }
 
   *idle(c) {
@@ -821,76 +759,72 @@ export class Engine {
   }
 
   *drawText(c, it, guide, grow) {
-    if (guide) {
-      if (guide.axis === "x") {
-        it.dx = rand(28, 64);
-        it.dy = rand(-8, 8);
-      } else {
-        it.dx = rand(-8, 8);
-        it.dy = rand(18, 34) * (Math.random() < 0.5 ? -1 : 1);
-      }
-    }
     if (grow) it.scale = Math.min(1, 18 / it.fs);
     const b0 = this.bounds(it);
-    // 未轮到唱的行不拉框：光标先飞过去悬停等待，等行首时间临近再进入拉框
-    c.shape = "cross";
+    // 拉框前光标先到行位（arrow 待命，不显示十字准星）
+    c.shape = "arrow";
     yield* this.moveTo(c, { x: b0.x, y: b0.y });
-    const waitStart = it.charTimes && it.charTimes.length ? it.charTimes[0].start : null;
-    if (waitStart != null) {
-      // 拉框提前 0.35s 才开始（之前只悬停）；期间让出帧
-      while (this.songTime < waitStart - 0.35) {
+    const singAt = it.task && it.task.spec && it.task.spec.singAt != null ? it.task.spec.singAt : null;
+    if (singAt != null) {
+      // 拉框提前 0.5s 开始（之前 arrow 静候）；期间让出帧
+      while (this.songTime < singAt - 0.5) {
         yield 0.016;
-        if (c.y < this.viewTop - 60 || c.y > this.viewBot + 60) return; // 滚走了：放弃任务
+        if (c.y < this.viewTop - 80 || c.y > this.viewBot + 80) return; // 滚走了：放弃任务
       }
     }
+    // crosshair 拉框：从左上角拖到右下角
     const lineH = Math.min(b0.h, it.lh * it.scale);
-    if (b0.w < 140 && it.tb.h < it.lh * 1.6) {
-      yield* this.click(c);
-    } else {
-      c.press = 1;
-      const ghost = { x: b0.x, y: b0.y, w: 0, h: 0 };
-      c.ov = () => [{ t: "box", b: ghost, handles: true, badge: `${Math.round(ghost.w)} × ${Math.round(ghost.h)}`, rulerLines: true }];
-      yield* this.moveTo(
-        c,
-        { x: b0.x + b0.w, y: b0.y + lineH },
-        {
-          speed: 0.9,
-          drag: true,
-          bend: 0,
-          onStep: () => {
-            ghost.w = Math.max(0, c.x - b0.x);
-            ghost.h = Math.max(0, c.y - b0.y);
-          },
+    c.shape = "cross";
+    yield* this.click(c);
+    c.press = 1;
+    const ghost = { x: b0.x, y: b0.y, w: 0, h: 0 };
+    c.ov = () => [this.selection(it, { b: ghost, badge: `${Math.round(ghost.w)} × ${Math.round(ghost.h)}` })];
+    yield* this.moveTo(
+      c,
+      { x: b0.x + b0.w, y: b0.y + lineH },
+      {
+        speed: 0.85,
+        drag: true,
+        bend: 0,
+        onStep: () => {
+          ghost.w = Math.max(0, c.x - b0.x);
+          ghost.h = Math.max(0, c.y - b0.y);
         },
-      );
-    }
+      },
+    );
+    // 框成：文字整体「构建」出来（clip 向上扫过 + 模糊转清晰）
     it.vis = true;
-    it.editing = true;
-    it.shown = 0;
-    bump(it);
-    c.shape = "ibeam";
-    c.ov = () => [{ t: "box", b: this.bounds(it) }];
-    yield* this.moveTo(c, { x: c.x + rand(-30, 10), y: c.y + rand(10, 30) }, { speed: 1.5 });
-    // 逐字跟唱：有词级时间戳走 typeK，否则打字机
-    yield* this.typeK(it, c);
-    yield* this.wait(0.12);
     it.editing = false;
+    it.reveal = 0;
+    it.shown = it.total;
     bump(it);
-    this.sfxPlace("text", it);
+    c.press = 0;
     c.shape = "arrow";
     c.ov = () => [this.selection(it)];
+    const buildDur = clamp(0.3 + it.total * 0.014, 0.4, 1.0) / Math.max(1, this.speed);
+    let k = 0;
+    while (k < 1) {
+      k = Math.min(1, k + (yield) / buildDur);
+      it.reveal = easeOut(k);
+      bump(it);
+    }
+    it.reveal = 1;
+    bump(it);
+    this.sfxPlace("text", it);
+    yield* this.wait(0.08);
+    // 标题行构建完再 step-up 放大
     if (grow) {
       const steps = [24, 32, 40, 48, 56, 64, 72, 88, 104].filter((s) => s < it.fs && s > 18);
-      let k = 0;
+      let gi = 0;
       for (const s of [...steps, it.fs]) {
         yield* this.wait(0.06);
         it.scale = s / it.fs;
         bump(it);
-        if (this.sfx) this.sfx.grow(k++, this.scr(c).x, this.vp.vw);
+        if (this.sfx) this.sfx.grow(gi++, this.scr(c).x, this.vp.vw);
       }
       it.scale = 1;
       bump(it);
-      yield* this.wait(0.15);
+      yield* this.wait(0.12);
     }
     if (guide) {
       // 给参考线一点落地时间；绝不阻塞光标
@@ -939,10 +873,10 @@ export class Engine {
     } else if (it.dx || it.dy) {
       const dx0 = it.dx;
       const dy0 = it.dy;
-      let k = 0;
-      while (k < 1) {
-        k = Math.min(1, k + ((yield) * this.tempo) / 0.3);
-        const e = easeInOut(k);
+      let gk = 0;
+      while (gk < 1) {
+        gk = Math.min(1, gk + ((yield) * this.tempo) / 0.3);
+        const e = easeInOut(gk);
         it.dx = dx0 * (1 - e);
         it.dy = dy0 * (1 - e);
         bump(it);

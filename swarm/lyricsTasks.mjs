@@ -18,6 +18,12 @@ const SPACING_VARIANCE = 22; // 行距随机抖动
 // 简单转义（歌词可能含 < > &）
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const hexA = (hex, a) => {
+  const v = /^#[0-9a-fA-F]{6}$/.test(String(hex)) ? String(hex).slice(1) : "0D99FF";
+  const r = parseInt(v.slice(0, 2), 16), g = parseInt(v.slice(2, 4), 16), b = parseInt(v.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${a})`;
+};
+
 /** 把 ctx.lines 的行转成普通化结构（含词级时间戳）。 */
 export function normLines(lines) {
   return (lines || [])
@@ -83,26 +89,30 @@ export function buildBlueprint(lines, W, H, opts = {}) {
   const tasks = [];
   const guides = [];
   const lineTop = new Map();
-  const baseFs = clamp(Math.round(H * 0.052), 24, 56);
-  const titleFs = clamp(Math.round(H * 0.078), 34, 78);
+  const fontStack = opts.fontStack || `Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
+  const fontWeight = opts.fontWeight || 600;
+  const textShadow = opts.textShadow || "0 2px 24px rgba(0,0,0,.45)";
+  const fsScale = opts.fontScale || 1; // ctx.getDisplay().lyricsFontScale
+  const baseFs = clamp(Math.round(H * 0.062 * fsScale), 26, 64);
+  const titleFs = clamp(Math.round(H * 0.088 * fsScale), 38, 84);
   const maxW = Math.round(W * MAX_ROW_W);
   const first = lines[0];
 
   let y = Math.round(H * 0.34); // 首行从视口下 1/3 处开始（进入视野即被构建）
   for (const l of lines) {
     const isHead = l === first && l.text.length <= 16;
-    const fs = isHead ? titleFs : baseFs * (0.88 + Math.min(0.26, l.text.length / 60) * 0.36);
-    const lh = Math.round(fs * 1.34);
-    const offX = rand(-0.025, 0.025) * W;
-    const cx = Math.round(W / 2 + offX - (isHead ? 0 : rand(-14, 14)));
+    const fs = isHead ? titleFs : baseFs * (0.9 + Math.min(0.22, l.text.length / 60) * 0.3);
+    const lh = Math.round(fs * 1.38);
+    const offX = rand(-0.02, 0.02) * W;
+    const cx = Math.round(W / 2 + offX - (isHead ? 0 : rand(-10, 10)));
     const wrap = Math.max(1, Math.ceil(l.text.length * fs * 1.04 / maxW));
     const h = wrap * lh;
 
-    // 词级时间戳 → 字符区间（打字节奏跟唱）
+    // 词级时间戳 → 字符区间（逐字挂字时间，用于「构建」时的刷入节奏）
     const { text: norm, charTimes } = buildCharTimes(l);
 
     const full = document.createElement("div");
-    full.style.cssText = `font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-weight:${isHead ? 700 : 600};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.01).toFixed(2)}px;color:${isHead ? opts.accent : opts.fg};`;
+    full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.035).toFixed(2)}px;color:${isHead ? opts.accent : opts.fg};text-shadow:${isHead ? `0 0 40px ${hexA(opts.accent, 0.35)}` : textShadow};`;
     full.innerHTML = esc(norm);
 
     const it = {
@@ -144,7 +154,7 @@ export function buildBlueprint(lines, W, H, opts = {}) {
       deps: [],
       state: "wait",
       doneAt: null,
-      spec: { type: "text", it, grow: isHead || fs >= baseFs * 1.25 },
+      spec: { type: "text", it, grow: isHead || fs >= baseFs * 1.25, singAt: l.start },
     };
     tasks.push(task);
     it.task = task;
@@ -337,9 +347,3 @@ export function buildTitleCard(song, W, H, opts = {}) {
   };
   return { item: it, task };
 }
-
-const hexA = (hex, a) => {
-  const v = /^#[0-9a-fA-F]{6}$/.test(String(hex)) ? String(hex).slice(1) : "0D99FF";
-  const r = parseInt(v.slice(0, 2), 16), g = parseInt(v.slice(2, 4), 16), b = parseInt(v.slice(4, 6), 16);
-  return `rgba(${r},${g},${b},${a})`;
-};

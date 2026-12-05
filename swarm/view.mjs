@@ -117,6 +117,7 @@ export class View {
   <div class="badges"></div>
   <div class="cursors"></div>
   <div class="rulers"></div>
+  <div class="vignette"></div>
 </div>`;
     const $ = (s) => root.querySelector(s);
     this.stage = $(".stage");
@@ -128,6 +129,7 @@ export class View {
     this.badges = $(".badges");
     this.cursorsEl = $(".cursors");
     this.rulers = $(".rulers");
+    this.vignette = $(".vignette");
     this.cursorEls = new Map();
     this._ovS = "";
     this._ovB = "";
@@ -267,6 +269,21 @@ export class View {
     if (it.rshown !== it.shown) {
       it._last = reveal(it, it.shown);
       it.rshown = it.shown;
+    }
+    // 「构建」动效：clip 自下而上扫过 + 模糊转清晰（非打字）
+    const rev = it.reveal == null ? 1 : it.reveal;
+    if (rev !== it._rev) {
+      it._rev = rev;
+      if (rev >= 1) {
+        n.style.clipPath = "";
+        n.style.filter = "";
+        n.style.willChange = "";
+      } else {
+        const pct = Math.max(0, (1 - rev) * 100);
+        n.style.clipPath = `inset(${pct.toFixed(2)}% 0 0 0)`;
+        n.style.filter = `blur(${((1 - rev) * 6).toFixed(2)}px)`;
+        n.style.willChange = "clip-path,filter";
+      }
     }
     const wantCaret = it.editing && !it.selAll && it.total;
     if (wantCaret) {

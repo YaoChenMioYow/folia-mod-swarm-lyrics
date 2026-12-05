@@ -151,12 +151,18 @@ console.log("# Engine frontier gate");
   const avail0 = engine.available();
   ok(avail0.length >= 1 && avail0.every((t) => t.y < engine.frontier), `首屏行可用（got ${avail0.length}）`);
 
-  // 滚动到行 1：gate 放行
+  // 滚动到行 1：gate 放行（且时间接近行首，lenient 节流才允许）
   view._sy = bp.lineTop.get(1) - 600 + 60;
   engine.frontier = view._sy + view.H;
+  engine.songTime = 5; // 行 1 的 singAt
   const avail1 = engine.available();
   ok(avail1.some((t) => t.id === "line-1"), "滚动后行 1 解锁");
   ok(!avail1.some((t) => t.id === "line-2"), "行 2 仍在 gate 外");
+  // 时间尚早时同样不放行（避免光标提前扎堆）
+  view._sy = 0;
+  engine.frontier = view.H;
+  engine.songTime = 0;
+  ok(!engine.available().some((t) => t.id === "line-1"), "时间未近行首不放行（节流）");
 }
 
 // ---------------------------------------------------------- typeK 逐字跟唱
@@ -187,13 +193,14 @@ console.log("# Engine typeK 逐字进度");
   ok(engine.shownAtTime(it.charTimes, 12.5) >= 6, "t=12.5 进入 world");
   ok(engine.shownAtTime(it.charTimes, 14) === it.charTimes.length, "t=14 全显");
 
-  // seekTo 中部：打字进度直接落位
+  // seekTo 中部：构建进度（reveal）直接落位
   engine.seekTo(12.5, 0);
-  ok(it.shown >= 6 && it.shown < it.total, `seek t=12.5 shown 落位（${it.shown}/${it.total}）`);
+  ok(it.reveal > 0 && it.reveal < 1, `seek t=12.5 构建进度部分（${it.reveal && it.reveal.toFixed(2)}）`);
+  ok(it.shown === it.total, "文字全量在场（clip 控制可见区）");
   ok(it.vis, "行可见");
   // 完成行状态
   engine.seekTo(14.5, 0);
-  ok(it.shown === it.total && it.done, "t=14.5 行完成");
+  ok(it.reveal === 1 && it.done, "t=14.5 行构建完成");
   ok(engine.tasks[0].state === "done", "task done");
   // doneCount 一致性（倒退再前进）
   engine.seekTo(9, 0);

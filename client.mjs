@@ -65,7 +65,7 @@ const songKeyOf = (song) => {
   return `${song.title || ""}|${song.artist || ""}`;
 };
 
-const mountStage = (container, ctx) => {
+const mountStage = (folium, container, ctx) => {
   const settingsOf = () => ({ ...DEFAULTS, ...(ctx.getSettings() || {}) });
   let settings = settingsOf();
 
@@ -105,9 +105,19 @@ const mountStage = (container, ctx) => {
 
   const themeOf = () => {
     const t = ctx.getTheme() || {};
+    let fontStack = 'Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+    let fontWeight = 600;
+    try {
+      if (folium.theme && folium.theme.resolveFontStack) fontStack = folium.theme.resolveFontStack(t);
+      if (folium.theme && folium.theme.resolveFontWeight) fontWeight = Math.max(500, folium.theme.resolveFontWeight(t, 700));
+    } catch { /* 宿主无该 API 时用兜底 */ }
     return {
       accent: /^#[0-9a-fA-F]{6}$/.test(String(settings.accent || "")) ? settings.accent : (t.accentColor || BLUE),
       fg: /^#[0-9a-fA-F]{6}$/.test(String(settings.textColor || "")) ? settings.textColor : (t.primaryColor || "#f4f4f5"),
+      fontStack,
+      fontWeight,
+      daylight: Boolean(t.isDaylight),
+      fontScale: (ctx.getDisplay && ctx.getDisplay().lyricsFontScale) || 1,
     };
   };
 
@@ -117,9 +127,15 @@ const mountStage = (container, ctx) => {
   };
 
   const applyThemeVars = () => {
-    const { fg } = themeOf();
+    const { fg, daylight } = themeOf();
     host.style.setProperty("--fg", fg);
     host.style.setProperty("--ph", "#3B3D42");
+    const v = view.vignette;
+    if (v) {
+      v.style.background = daylight
+        ? "radial-gradient(ellipse 78% 68% at 50% 48%, rgba(255,255,255,0) 45%, rgba(0,0,0,.06) 100%)"
+        : "radial-gradient(ellipse 78% 68% at 50% 48%, rgba(0,0,0,0) 45%, rgba(0,0,0,.42) 100%)";
+    }
   };
 
   const unmountBlueprint = () => {
@@ -133,7 +149,7 @@ const mountStage = (container, ctx) => {
 
   const mountBlueprint = () => {
     unmountBlueprint();
-    const { accent, fg } = themeOf();
+    const { accent, fg, fontStack, fontWeight, fontScale } = themeOf();
     const items = [];
     const tasks = [];
     const card = buildTitleCard(ctx.song, view.W, view.H, { accent });
@@ -141,7 +157,7 @@ const mountStage = (container, ctx) => {
       items.push(card.item);
       tasks.push(card.task);
     }
-    const bp = buildBlueprint(linesNorm, view.W, view.H, { accent, fg });
+    const bp = buildBlueprint(linesNorm, view.W, view.H, { accent, fg, fontStack, fontWeight, fontScale });
     items.push(...bp.items);
     tasks.push(...bp.tasks);
     blueprint = { items, tasks, guides: bp.guides, docW: bp.docW, docH: bp.docH, lineTop: bp.lineTop };
@@ -387,6 +403,6 @@ export default function activate(folium) {
     order: 477,
     hostLayers: { background: true, subtitles: true },
     settings: SETTINGS,
-    mount: (container, ctx) => mountStage(container, ctx),
+    mount: (container, ctx) => mountStage(folium, container, ctx),
   });
 }

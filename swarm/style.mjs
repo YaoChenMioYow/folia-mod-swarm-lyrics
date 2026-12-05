@@ -6,9 +6,9 @@ export const STYLE = `
 :host{all:initial}
 *{box-sizing:border-box}
 .stage{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-.port{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.port{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
 .world{position:absolute;left:0;top:0;will-change:transform}
-.layer{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
 .it{position:absolute;left:0;top:0;transform-origin:0 0}
 .it.l svg{position:absolute;left:0;top:0;overflow:visible}
 .it.t{color:var(--fg,#f4f4f5);white-space:pre-wrap;word-break:break-word}
@@ -25,6 +25,7 @@ export const STYLE = `
 .cursor{position:absolute;left:0;top:0;will-change:transform}
 .cursor svg{position:absolute;overflow:visible;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.28))}
 .rulers{position:absolute;inset:0;pointer-events:none}
+.vignette{position:absolute;inset:0;pointer-events:none;z-index:1}
 .ruler{position:absolute;background:rgba(28,28,30,.85);pointer-events:none}
 .ruler svg{display:block}
 .ruler-top{top:0;left:0;right:0;height:20px;border-bottom:1px solid rgba(90,90,94,.6)}
