@@ -108,12 +108,22 @@ export function buildBlueprint(lines, W, H, opts = {}) {
     const wrap = Math.max(1, Math.ceil(l.text.length * fs * 1.04 / maxW));
     const h = wrap * lh;
 
-    // 词级时间戳 → 字符区间（逐字挂字时间，用于「构建」时的刷入节奏）
+    // 词级时间戳 → 字符区间（每字一个时间窗）
     const { text: norm, charTimes } = buildCharTimes(l);
 
+    // 每个可见字一个 <span>：既能独立测量矩形，也能独立构建（clip 逐字）
     const full = document.createElement("div");
     full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.035).toFixed(2)}px;color:${isHead ? opts.accent : opts.fg};text-shadow:${isHead ? `0 0 40px ${hexA(opts.accent, 0.35)}` : textShadow};`;
-    full.innerHTML = esc(norm);
+    const chars = []; // { ch, span, start, end, build }
+    for (let ci = 0; ci < norm.length; ci++) {
+      const ch = norm[ci];
+      const t = charTimes[ci] || { start: l.start, end: l.start + 1 };
+      const span = document.createElement("span");
+      span.textContent = ch;
+      span.style.cssText = "display:inline-block;opacity:0;will-change:clip-path,filter;";
+      full.appendChild(span);
+      chars.push({ ch, span, start: t.start, end: t.end, build: 0 });
+    }
 
     const it = {
       kind: "text",
@@ -133,31 +143,56 @@ export function buildBlueprint(lines, W, H, opts = {}) {
       lh,
       tb: { x: cx - maxW / 2, y: Math.round(y), w: maxW, h },
       vis: false,
-      editing: false,
       done: false,
       styled: false,
       op: 1,
       fade: 1,
-      charTimes, // 与归一化文本一一对应
+      charTimes,
+      chars, // 逐字单元（拉框建字用）
       v: 0,
       rv: -1,
     };
     items.push(it);
     lineTop.set(l.index, Math.round(y));
 
-    const task = {
+    // 每字一个任务：cursor 给这个字打框 → 字单独构建
+    let prev = null;
+    chars.forEach((c, ci) => {
+      if (!c.ch.trim()) {
+        c.build = 1; // 空格不需要构建
+        c.span.style.opacity = "1";
+        return;
+      }
+      const task = {
+        id: `ch-${l.index}-${ci}`,
+        y: Math.round(y),
+        layer: "world",
+        unlockTime: 0,
+        dur: 0.5,
+        deps: [],
+        state: "wait",
+        doneAt: null,
+        spec: { type: "char", it, ch: c, singAt: c.start, line: l },
+      };
+      tasks.push(task);
+      c.task = task;
+      prev = task;
+    });
+
+    // 行级完成判定任务（不干活，只在全部字完成后标记行 done）
+    const lineTask = {
       id: `line-${l.index}`,
       y: Math.round(y),
       layer: "world",
-      unlockTime: 0, // 时间 gate 弃用：unlock 由滚动 frontier 判定
-      dur: Math.min(3.2, Math.max(1.2, (l.end - l.start) * 0.8)),
-      deps: [],
+      unlockTime: 0,
+      dur: 0.1,
+      deps: chars.filter((c) => c.task).map((c) => c.task),
       state: "wait",
       doneAt: null,
-      spec: { type: "text", it, grow: isHead || fs >= baseFs * 1.25, singAt: l.start },
+      spec: { type: "lineend", it, grow: isHead || fs >= baseFs * 1.25, singAt: l.start },
     };
-    tasks.push(task);
-    it.task = task;
+    tasks.push(lineTask);
+    it.task = lineTask;
 
     y += h + Math.round(lh * ROW_GAP + rand(0, SPACING_VARIANCE));
   }
@@ -207,6 +242,11 @@ export function buildBlueprint(lines, W, H, opts = {}) {
 
   // 句间隙装饰花纹（pen 画线）：并进 items/tasks
   for (const d of buildDecorations(lines, items, lineTop, W, H, opts)) {
+    items.push(d.item);
+    tasks.push(d.task);
+  }
+  // 空闲装饰池（最低优先级）：光标没字可建时去搭
+  for (const d of buildIdleDecor(lines, items, lineTop, W, H, { ...opts, docH: y + H * 0.5 })) {
     items.push(d.item);
     tasks.push(d.task);
   }
@@ -302,6 +342,106 @@ export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
     };
     out.push({ item: it, task });
     it.task = task;
+  }
+  return out;
+}
+
+/**
+ * 空闲装饰池：在歌词行之间的空白处与画面边缘铺一批小花纹（pen 画线）。
+ * 这些任务优先级最低（spec.idle=true），光标没字可建时就去搭它们；
+ * 一旦出现字任务，光标会立刻让位。数量按画面面积估计。
+ */
+export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
+  const out = [];
+  const accent = opts.accent || "#0D99FF";
+  const docH = opts.docH || Math.max(...lineTop.values(), H) + H;
+  // 歌词占据的纵向带（避免压字）
+  const bands = items
+    .filter((x) => x.kind === "text")
+    .map((x) => ({ top: x.y - 20, bottom: x.y + x.h + 20 }));
+  const free = (y) => !bands.some((b) => y > b.top && y < b.bottom);
+  const want = clamp(Math.round((W * docH) / 160000), 8, 30);
+  let guard = 0;
+  while (out.length < want && guard++ < want * 16) {
+    const side = Math.random() < 0.5 ? 0 : 1;
+    const x = side === 0 ? rand(W * 0.03, W * 0.17) : rand(W * 0.83, W * 0.97);
+    const y = rand(60, docH - 80);
+    if (!free(y)) continue;
+    const kind = Math.floor(rand(0, 5));
+    const s = clamp(H * 0.022, 10, 24);
+    let pts = [];
+    let shut = false;
+    let dash;
+    if (kind === 0) {
+      pts = [
+        { x: x, y: y - s * 0.7 },
+        { x: x + s * 0.8, y: y + s * 0.5 },
+        { x: x - s * 0.8, y: y + s * 0.5 },
+      ];
+      shut = true;
+    } else if (kind === 1) {
+      const n = 6;
+      for (let k = 0; k <= n; k++) pts.push({ x: x - s + (s * 2 * k) / n, y: y + Math.sin((k / n) * Math.PI * 2) * s * 0.35 });
+    } else if (kind === 2) {
+      pts = [
+        { x: x - s * 0.7, y: y - s * 0.7 },
+        { x: x + s * 0.7, y: y - s * 0.7 },
+        { x: x + s * 0.7, y: y + s * 0.7 },
+        { x: x - s * 0.7, y: y + s * 0.7 },
+      ];
+      shut = true;
+    } else if (kind === 3) {
+      pts = [
+        { x: x - s * 0.6, y },
+        { x: x + s * 0.6, y },
+      ];
+      dash = "2 2";
+    } else {
+      for (let k = 0; k < 4; k++) {
+        const px = x - s * 0.8 + k * s * 0.5;
+        pts.push({ x: px, y: y - s * 0.6 }, { x: px + s * 0.35, y: y + s * 0.6 });
+      }
+    }
+    const xs = pts.map((q) => q.x);
+    const ys = pts.map((q) => q.y);
+    const bx = Math.min(...xs);
+    const by = Math.min(...ys);
+    const it = {
+      kind: "line",
+      layer: "world",
+      key: `idle-${out.length}`,
+      x: bx,
+      y: by,
+      w: Math.max(...xs) - bx,
+      h: Math.max(...ys) - by,
+      dx: 0,
+      dy: 0,
+      pts,
+      placed: 0,
+      shut,
+      stroke: accent,
+      sw: 1.2,
+      dash,
+      vis: false,
+      edit: false,
+      done: false,
+      v: 0,
+      rv: -1,
+      fade: 0.5,
+    };
+    const task = {
+      id: `idle-${out.length}`,
+      y: Math.round(y),
+      layer: "world",
+      unlockTime: 0,
+      dur: 0.8,
+      deps: [],
+      state: "wait",
+      doneAt: null,
+      spec: { type: "line", it, idle: true },
+    };
+    it.task = task;
+    out.push({ item: it, task });
   }
   return out;
 }

@@ -152,7 +152,6 @@ export class View {
       n.innerHTML = '<svg width="1" height="1"><path fill="none"/></svg>';
     } else {
       n.className = "it t";
-      prepText(it);
     }
     if (it.op < 0.999) n.style.opacity = it.op;
     return n;
@@ -261,40 +260,31 @@ export class View {
     }
     if (it.scale !== 1) tf += ` scale(${it.scale})`;
     n.style.transform = tf;
-    let content = it.live;
-    if (n.firstChild !== content) {
+    if (n.firstChild !== it.full) {
       n.textContent = "";
-      n.appendChild(content);
+      n.appendChild(it.full);
     }
-    if (it.rshown !== it.shown) {
-      it._last = reveal(it, it.shown);
-      it.rshown = it.shown;
-    }
-    // 「构建」动效：clip 自下而上扫过 + 模糊转清晰（非打字）
-    const rev = it.reveal == null ? 1 : it.reveal;
-    if (rev !== it._rev) {
-      it._rev = rev;
-      if (rev >= 1) {
-        n.style.clipPath = "";
-        n.style.filter = "";
-        n.style.willChange = "";
+    // 逐字构建：每个 span 的 opacity/clip/blur 由 chars[].build 驱动
+    const chars = it.chars || [];
+    for (let i = 0; i < chars.length; i++) {
+      const c = chars[i];
+      if (c._b === c.build) continue;
+      c._b = c.build;
+      const el = c.span;
+      if (c.build >= 1) {
+        el.style.opacity = "1";
+        el.style.clipPath = "";
+        el.style.filter = "";
+      } else if (c.build <= 0) {
+        el.style.opacity = "0";
+        el.style.clipPath = "";
+        el.style.filter = "";
       } else {
-        const pct = Math.max(0, (1 - rev) * 100);
-        n.style.clipPath = `inset(${pct.toFixed(2)}% 0 0 0)`;
-        n.style.filter = `blur(${((1 - rev) * 6).toFixed(2)}px)`;
-        n.style.willChange = "clip-path,filter";
+        el.style.opacity = "1";
+        el.style.clipPath = `inset(${((1 - c.build) * 100).toFixed(1)}% 0 0 0)`;
+        el.style.filter = `blur(${((1 - c.build) * 5).toFixed(2)}px)`;
       }
     }
-    const wantCaret = it.editing && !it.selAll && it.total;
-    if (wantCaret) {
-      if (!it._caret) {
-        it._caret = document.createElement("span");
-        it._caret.className = "caret";
-      }
-      const last = it._last;
-      if (last && last.parentNode) last.parentNode.insertBefore(it._caret, last.nextSibling);
-      else content.insertBefore(it._caret, content.firstChild);
-    } else if (it._caret && it._caret.parentNode) it._caret.remove();
     if (it.scale !== 1) {
       const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : 0);
       n.style.transformOrigin = `${ox}px ${it.tb.y - it.y}px`;
@@ -305,44 +295,18 @@ export class View {
     }
   }
 
-  // 最新显现字符的世界坐标（打字光标跟字用）。shown=0 或不可测时返回 null。
-  caretWorldPos(it) {
-    const content = it.live;
-    if (!it.shown || !content) return null;
-    const last = it._last;
-    if (!last || !last.parentNode) return null;
+  // 单个字单元的世界矩形（拉框建字用）。逐字 span 已内联在 DOM，直接量。
+  charRect(it, ch) {
     try {
-      const range = document.createRange();
-      if (last.nodeType === 3) {
-        // 文本节点：第 shown 个字符在该节点内的偏移
-        let left = it.shown;
-        let tn = null;
-        for (const u of it.units) {
-          if (u.t) {
-            if (left <= u.len) {
-              tn = u.t;
-              break;
-            }
-            left -= u.len;
-          } else if (left > 0) {
-            left -= u.len; // 内联元素占 1
-          }
-        }
-        if (!tn) {
-          range.selectNodeContents(last);
-        } else {
-          range.setStart(tn, Math.max(0, left - 1));
-          range.setEnd(tn, left);
-        }
-      } else {
-        range.selectNodeContents(last);
-      }
-      const r = range.getBoundingClientRect();
+      const r = ch.span.getBoundingClientRect();
       if (!r || (!r.width && !r.height)) return null;
       const vp = this.vp;
-      const sx = r.left - vp.ox + vp.sx;
-      const sy = r.top - vp.oy + vp.sy;
-      return { x: sx + r.width / 2, y: sy + r.height / 2 };
+      return {
+        x: r.left - vp.ox + vp.sx,
+        y: r.top - vp.oy + vp.sy,
+        w: r.width,
+        h: r.height,
+      };
     } catch {
       return null;
     }
