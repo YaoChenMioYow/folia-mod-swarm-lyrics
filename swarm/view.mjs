@@ -4,7 +4,7 @@
 // 原作：Swarm by Joel Califa；移植底本 swarm-rebuild。
 
 import { STYLE } from "./style.mjs";
-import { cursorSVG, HOT, IMG_ICON, RULER, SVGNS, clamp, f1 } from "./util.mjs";
+import { cursorSVG, HOT, IMG_ICON, RULER, SVGNS, BLUE, RED, clamp, f1 } from "./util.mjs";
 
 // 文本 item 逐字符拆分：units 记每个文本节点/内联盒，reveal(n) 控制前 n 个字符可见。
 // 原版用于快照 DOM 克隆；歌词场景 it.full 是单个 <div>（含 <b>/<i> 等内联标记）。
