@@ -17,7 +17,7 @@ import { COLORS, BLUE, clamp } from "./swarm/util.mjs";
 const DEFAULTS = {
   sound: false,
   density: 1,
-  speed: 1,
+  speed: "1",
   textColor: "#f4f4f5",
   accent: "#0D99FF",
 };
@@ -32,9 +32,9 @@ const SETTINGS = [
   {
     key: "speed", type: "select", defaultValue: DEFAULTS.speed,
     options: [
-      { value: 1, label: { "zh-CN": "1× 悠闲", en: "1× relaxed" } },
-      { value: 2, label: { "zh-CN": "2× 利落", en: "2× brisk" } },
-      { value: 3, label: { "zh-CN": "3× 疾速", en: "3× rapid" } },
+      { value: "1", label: { "zh-CN": "1× 悠闲", en: "1× relaxed" } },
+      { value: "2", label: { "zh-CN": "2× 利落", en: "2× brisk" } },
+      { value: "3", label: { "zh-CN": "3× 疾速", en: "3× rapid" } },
     ],
     label: { "zh-CN": "构建速度", en: "Build speed" }, group: { "zh-CN": "集群", en: "Swarm" },
   },
