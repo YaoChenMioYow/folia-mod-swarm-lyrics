@@ -1,13 +1,13 @@
-// swarm/view.mjs — 从 swarm-cursors swarm.js 移植的渲染层（裁剪版）。
-// 保留：cursors / overlay / rulers / intro / prepText+reveal 逐字显现。
-// 删除：页面背景 .bg、滚动世界 world/port 分层、媒体节点（歌词场景只有 text item）。
+// swarm/view.mjs — 从 swarm-cursors swarm.js 移植的渲染层（歌词版）。
+// 结构：port（视口裁剪）> world（滚动世界，整曲歌词单列）+ over（屏幕层光标覆盖物）。
+// 保留：cursors / overlay / rulers / intro + prepText+reveal 逐字显现。
+// 删除：HUD（灵动岛按需求移除）、媒体节点、页面背景。
 // 原作：Swarm by Joel Califa；移植底本 swarm-rebuild。
 
 import { STYLE } from "./style.mjs";
-import { cursorSVG, HOT, IMG_ICON, RULER, SVGNS, BLUE, RED, clamp, f1 } from "./util.mjs";
+import { cursorSVG, HOT, RULER, BLUE, RED, f1 } from "./util.mjs";
 
 // 文本 item 逐字符拆分：units 记每个文本节点/内联盒，reveal(n) 控制前 n 个字符可见。
-// 原版用于快照 DOM 克隆；歌词场景 it.full 是单个 <div>（含 <b>/<i> 等内联标记）。
 const ATOMIC = new Set(["img", "br", "svg", "video", "canvas", "iframe", "object", "embed"]);
 
 function wsOf(node, root) {
@@ -40,7 +40,6 @@ export function prepText(it) {
         units.push({ t: c, s, len: s.length, box });
         seq += s;
       } else if (c.nodeType === 1) {
-        // 媒体与空的样式盒（图标、圆点）一击出现
         if (ATOMIC.has(c.localName) || c instanceof SVGElement || (!/\S/.test(c.textContent) && c.style && boxyStyle(c.style))) {
           units.push({ e: c, len: 1, box, on: true });
           seq += "□";
@@ -109,39 +108,34 @@ export class View {
     this.root = root;
     root.innerHTML = `<style>${STYLE}</style>
 <div class="stage">
-  <div class="layer under"></div>
+  <div class="port">
+    <div class="world"></div>
+  </div>
   <div class="layer over"></div>
   <div class="intro"></div>
   <svg class="ov"></svg>
   <div class="badges"></div>
   <div class="cursors"></div>
   <div class="rulers"></div>
-  <div class="hud">
-    <div class="dots"></div>
-    <div class="txt"><span class="status"></span></div>
-    <div class="bar"><i></i></div>
-  </div>
 </div>`;
     const $ = (s) => root.querySelector(s);
     this.stage = $(".stage");
-    this.under = $(".under");
+    this.port = $(".port");
+    this.world = $(".world");
     this.over = $(".over");
     this.intro = $(".intro");
     this.ov = $(".ov");
     this.badges = $(".badges");
     this.cursorsEl = $(".cursors");
     this.rulers = $(".rulers");
-    this.hud = $(".hud");
-    this.status = $(".status");
-    this.barFill = $(".bar i");
-    this.dots = $(".dots");
     this.cursorEls = new Map();
     this._ovS = "";
     this._ovB = "";
     this._rulersOn = false;
+    this._lastSy = -1;
+    this._lastSx = -1;
   }
 
-  // 歌词行（text）与标题卡（rect）的占位节点
   makeNode(it) {
     const n = document.createElement("div");
     n.style.display = "none";
@@ -159,20 +153,36 @@ export class View {
     return n;
   }
 
+  // 挂载世界层（整曲歌词）——rect 在 under 语义上放 world 内即可（无遮挡冲突）
   mount(items) {
     const frag = document.createDocumentFragment();
     for (const it of items) frag.appendChild(this.makeNode(it));
-    this.over.appendChild(frag);
+    this.world.appendChild(frag);
   }
 
-  // 单屏无滚动：vp 是固定视口
+  clearWorld() {
+    this.world.innerHTML = "";
+  }
+
+  // 单屏歌词舞台 + 滚动世界：vp 的 sx/sy 由 client 随播放进度写入
   get vp() {
-    return { sx: 0, sy: 0, ox: 0, oy: 0, vw: this.W, vh: this.H };
+    return { sx: this._sx || 0, sy: this._sy || 0, ox: 0, oy: 0, vw: this.W, vh: this.H };
+  }
+
+  setScroll(sx, sy) {
+    this._sx = sx;
+    this._sy = sy;
   }
 
   measure(W, H) {
     this.W = W;
     this.H = H;
+  }
+
+  // 世界尺寸（滚动范围）
+  setWorldSize(docW, docH) {
+    this.world.style.width = docW + "px";
+    this.world.style.height = docH + "px";
   }
 
   makeIntro(coverSrc, label) {
@@ -190,6 +200,14 @@ export class View {
       img.src = coverSrc;
       this.intro.appendChild(img);
     } else mono();
+  }
+
+  syncWorld() {
+    const vp = this.vp;
+    if (vp.sy === this._lastSy && vp.sx === this._lastSx) return;
+    this._lastSy = vp.sy;
+    this._lastSx = vp.sx;
+    this.world.style.transform = `translate(${-vp.sx}px,${-vp.sy}px)`;
   }
 
   renderItem(it) {
@@ -214,7 +232,6 @@ export class View {
       }
       n.classList.toggle("st", !!it.styled);
       n.style.borderRadius = it.styled ? it.radius : "0px";
-      // 标题卡歌名：卡片完成后随填充一起显示
       if (it.label && !n._lbl) {
         const s = document.createElement("span");
         s.textContent = it.label;
@@ -250,7 +267,6 @@ export class View {
       const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : 0);
       n.style.transformOrigin = `${ox}px ${it.tb.y - it.y}px`;
     }
-    // 行淡出（唱过的旧行降透明度）
     if (it.fade !== it._fade) {
       it._fade = it.fade;
       n.style.opacity = String(it.fade);
@@ -297,8 +313,8 @@ export class View {
     const vp = E.vp;
     const W = this.W;
     const H = this.H;
-    const X = (x) => f1(x - vp.sx + vp.ox);
-    const Y = (y) => f1(y - vp.sy + vp.oy);
+    const X = (x, st) => f1(st ? x : x - vp.sx + vp.ox);
+    const Y = (y, st) => f1(st ? y : y - vp.sy + vp.oy);
     let s = "";
     let b = "";
     for (const g of E.guides) {
@@ -316,17 +332,18 @@ export class View {
     const rt = E.rulers.t;
     for (const c of E.cursors) {
       if (!c.ov) continue;
+      const st = c.sticky;
       for (const v of c.ov()) {
         if (v.t === "box") {
-          const x = X(v.b.x);
-          const y = Y(v.b.y);
+          const x = X(v.b.x, st);
+          const y = Y(v.b.y, st);
           const w = f1(v.b.w);
           const h = f1(v.b.h);
           const col = v.color === "red" ? RED : BLUE;
           s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${col}" stroke-width="1"/>`;
           if (v.underline && v.underline.w > 0) {
             const u = v.underline;
-            s += `<line x1="${X(u.x)}" x2="${X(u.x + u.w)}" y1="${Y(u.y)}" y2="${Y(u.y)}" stroke="${BLUE}" stroke-width="1.5"/>`;
+            s += `<line x1="${X(u.x, st)}" x2="${X(u.x + u.w, st)}" y1="${Y(u.y, st)}" y2="${Y(u.y, st)}" stroke="${BLUE}" stroke-width="1.5"/>`;
           }
           if (v.rulerLines && rt > 0.05)
             s += `<g stroke="${BLUE}" stroke-width="1" stroke-dasharray="2 2" opacity="${f1(rt)}"><line x1="${RULER}" x2="${x}" y1="${f1(y + h / 2)}" y2="${f1(y + h / 2)}"/><line x1="${f1(x + w / 2)}" x2="${f1(x + w / 2)}" y1="${RULER}" y2="${y}"/></g>`;
@@ -363,23 +380,27 @@ export class View {
     const step = 100;
     let u = "";
     let a = "";
-    for (let c = 0; c < W; c += step / 2) {
+    const x0 = Math.floor((vp.sx - vp.ox) / step) * step;
+    for (let c = x0; c - vp.sx + vp.ox < W; c += step / 2) {
+      const x = f1(c - vp.sx + vp.ox);
       const major = c % step === 0;
-      u += `<line x1="${f1(c)}" x2="${f1(c)}" y1="${major ? 13 : 16}" y2="${RULER}" stroke="#5E5E5E"/>`;
-      if (major) u += `<text x="${f1(c + 3)}" y="11" class="rtext">${c}</text>`;
+      u += `<line x1="${x}" x2="${x}" y1="${major ? 13 : 16}" y2="${RULER}" stroke="#5E5E5E"/>`;
+      if (major) u += `<text x="${f1(x + 3)}" y="11" class="rtext">${c}</text>`;
     }
-    for (let c = 0; c < H; c += step / 2) {
+    const y0 = Math.floor((vp.sy - vp.oy) / step) * step;
+    for (let c = y0; c - vp.sy + vp.oy < H; c += step / 2) {
+      const y = f1(c - vp.sy + vp.oy);
       const major = c % step === 0;
-      a += `<line y1="${f1(c)}" y2="${f1(c)}" x1="${major ? 13 : 16}" x2="${RULER}" stroke="#5E5E5E"/>`;
-      if (major) a += `<text x="11" y="${f1(c - 3)}" class="rtext" transform="rotate(-90 11 ${f1(c - 3)})">${c}</text>`;
+      a += `<line y1="${y}" y2="${y}" x1="${major ? 13 : 16}" x2="${RULER}" stroke="#5E5E5E"/>`;
+      if (major) a += `<text x="11" y="${f1(y - 3)}" class="rtext" transform="rotate(-90 11 ${f1(y - 3)})">${c}</text>`;
     }
     for (const g of E.guides) {
       if (!g.dragging) continue;
       if (g.axis === "x") {
-        const x = f1(g.cur);
+        const x = f1(g.cur - vp.sx + vp.ox);
         u += `<line x1="${x}" x2="${x}" y1="0" y2="${RULER}" stroke="${RED}"/><text x="${f1(x + 4)}" y="11" class="rtext" fill="${RED}" style="fill:${RED}">${Math.round(g.cur)}</text>`;
       } else {
-        const y = f1(g.cur);
+        const y = f1(g.cur - vp.sy + vp.oy);
         a += `<line y1="${y}" y2="${y}" x1="0" x2="${RULER}" stroke="${RED}"/>`;
       }
     }
@@ -390,6 +411,7 @@ export class View {
   }
 
   render(E) {
+    this.syncWorld();
     if (E.items) for (const it of E.items) this.renderItem(it);
     this.renderOverlay(E);
     this.renderCursors(E);

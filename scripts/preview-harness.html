@@ -17,14 +17,22 @@
 const stage = document.getElementById("stage");
 
 const LINES = [
-  { startTime: 0,   endTime: 3.6,  fullText: "夜色漫过窗台" },
-  { startTime: 4,   endTime: 7.6,  fullText: "键盘声还在徘徊" },
-  { startTime: 8,   endTime: 11.8, fullText: "光标落下 群集而来" },
-  { startTime: 12.2, endTime: 16.4, fullText: "把歌词一行行 重新种回来" },
-  { startTime: 17,  endTime: 20.6, fullText: "十字线拉出天空的边界" },
-  { startTime: 21,  endTime: 24.8, fullText: "I 字光束敲下每一个字" },
-  { startTime: 25.2, endTime: 29,  fullText: "群鸟绕着句读盘旋" },
-  { startTime: 29.4, endTime: 33.6, fullText: "直到整首歌被点亮" },
+  { startTime: 0,   endTime: 3.6,  fullText: "夜色漫过窗台",
+    words: [{text:"夜色",startTime:0,endTime:1.2},{text:"漫过",startTime:1.2,endTime:2.2},{text:"窗台",startTime:2.2,endTime:3.4}] },
+  { startTime: 4,   endTime: 7.6,  fullText: "键盘声还在徘徊",
+    words: [{text:"键盘声",startTime:4,endTime:5.4},{text:"还在",startTime:5.4,endTime:6.3},{text:"徘徊",startTime:6.3,endTime:7.4}] },
+  { startTime: 8,   endTime: 11.8, fullText: "光标落下 群集而来",
+    words: [{text:"光标",startTime:8,endTime:9},{text:"落下",startTime:9,endTime:9.9},{text:"群集而来",startTime:10,endTime:11.6}] },
+  { startTime: 12.2, endTime: 16.4, fullText: "把歌词一行行 重新种回来",
+    words: [{text:"把歌词",startTime:12.2,endTime:13.4},{text:"一行行",startTime:13.4,endTime:14.5},{text:"重新种回来",startTime:14.7,endTime:16.2}] },
+  { startTime: 17,  endTime: 20.6, fullText: "十字线拉出天空的边界",
+    words: [{text:"十字线",startTime:17,endTime:18.2},{text:"拉出",startTime:18.2,endTime:19.1},{text:"天空的边界",startTime:19.2,endTime:20.4}] },
+  { startTime: 21,  endTime: 24.8, fullText: "I 字光束敲下每一个字",
+    words: [{text:"I 字光束",startTime:21,endTime:22.4},{text:"敲下",startTime:22.4,endTime:23.2},{text:"每一个字",startTime:23.3,endTime:24.6}] },
+  { startTime: 25.2, endTime: 29,  fullText: "群鸟绕着句读盘旋",
+    words: [{text:"群鸟",startTime:25.2,endTime:26.2},{text:"绕着",startTime:26.2,endTime:27},{text:"句读盘旋",startTime:27.1,endTime:28.8}] },
+  { startTime: 29.4, endTime: 33.6, fullText: "直到整首歌被点亮",
+    words: [{text:"直到",startTime:29.4,endTime:30.3},{text:"整首歌",startTime:30.3,endTime:31.4},{text:"被点亮",startTime:31.4,endTime:33.4}] },
 ];
 
 const ctx = {
@@ -62,20 +70,20 @@ try {
   throw err;
 }
 
-// 驱动一段：从 t=8 打到 t=13 停住（当前句刚打完、flock 中）
+// 驱动一段：从 t=12 打到 t=15 停住（第三句唱完、第四句进行中，视图已滚过三行）
 let last = performance.now();
 function tick(t) {
   const dt = Math.min(0.05, (t - last) / 1000);
   last = t;
   nowSec += dt * 2.2; // 加速播放
-  if (nowSec > 13.2) { nowSec = 13.2; }
-  lineIx = nowSec >= 12.2 ? 3 : nowSec >= 8 ? 2 : 1;
+  if (nowSec > 15.2) { nowSec = 15.2; }
+  lineIx = nowSec >= 12.2 ? 3 : nowSec >= 8 ? 2 : nowSec >= 4 ? 1 : 0;
   for (const fn of frameFns) fn(t);
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
-// 8 秒后定格（够 intro + 两行构建）
-setTimeout(() => { nowSec = 13.2; lineIx = 3; document.getElementById("note").textContent = "READY"; }, 8000);
+// 10 秒后定格（加速 2.2x 覆盖 intro + 4 行构建 + 滚动）
+setTimeout(() => { nowSec = 15.2; lineIx = 3; document.getElementById("note").textContent = "READY"; }, 10000);
 </script>
 </body>
 </html>

@@ -1,18 +1,19 @@
 // mods/swarm-lyrics/client.mjs
 // 「Swarm 光标集群」歌词动画：改编自 Joel Califa 的 Swarm（swarm-cursors 移植底本）。
 // 一群设计工具光标（crosshair 拉框、I-beam 逐字打字、标尺参考线）随播放进度把歌词
-// 现场「重建」出来：行按时间窗分幕，光标提前拉框打字，唱过的行沉淀变暗，句间 flock。
+// 现场「重建」出来：整首歌词单列排在滚动世界里，视图平滑滚动跟随当前句，
+// 光标随视图推进逐行构建，逐字显现跟唱（词级时间戳驱动）。
 //
-// 契约（已装模组 lizi-001 / wenflash / visualizer-kinetic 实证）：
+// 契约（lizi-001 / wenflash / visualizer-kinetic 已装模组实证 + asar 调查）：
 // ctx.lines / ctx.lyricTime.get() / ctx.getLineIndex() / ctx.onLyricTime /
-// ctx.isPaused() / ctx.getTheme() / ctx.song / ctx.onFrame / ctx.onResize /
-// ctx.onChange / ctx.getDisplay() / ctx.staticMode / mount 返回 disposer。
+// ctx.isPaused() / ctx.getTheme() / ctx.song / ctx.coverUrl / ctx.onFrame /
+// ctx.onResize(冻结{width,height}) / ctx.onChange / ctx.getDisplay() / ctx.staticMode
 
 import { View } from "./swarm/view.mjs";
 import { Engine } from "./swarm/engine.mjs";
 import { Sound } from "./swarm/sound.mjs";
-import { buildActBlueprint, buildTitleCard, splitActs, normLines, ACT_WINDOW } from "./swarm/lyricsTasks.mjs";
-import { COLORS, BLUE, clamp } from "./swarm/util.mjs";
+import { buildBlueprint, buildTitleCard, normLines } from "./swarm/lyricsTasks.mjs";
+import { BLUE, clamp } from "./swarm/util.mjs";
 
 const DEFAULTS = {
   sound: false,
@@ -41,7 +42,7 @@ const SETTINGS = [
   {
     key: "textColor", type: "color", defaultValue: DEFAULTS.textColor,
     label: { "zh-CN": "歌词颜色", en: "Lyrics color" },
-    description: { "zh-CN": "留空跟随主题时也是它；清不掉就填一个接近主题的值。", en: "Used when not following the theme." },
+    description: { "zh-CN": "清不掉就填一个接近主题的值。", en: "Used when not following the theme." },
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
@@ -62,12 +63,6 @@ const songKeyOf = (song) => {
   if (!song) return "";
   if (song.source && song.id) return `${song.source}:${song.id}`;
   return `${song.title || ""}|${song.artist || ""}`;
-};
-
-const hexToRgba = (hex, a) => {
-  const v = /^#[0-9a-f]{6}$/i.test(String(hex)) ? String(hex).slice(1) : "0D99FF";
-  const r = parseInt(v.slice(0, 2), 16), g = parseInt(v.slice(2, 4), 16), b = parseInt(v.slice(4, 6), 16);
-  return `rgba(${r},${g},${b},${a})`;
 };
 
 const mountStage = (container, ctx) => {
@@ -101,12 +96,9 @@ const mountStage = (container, ctx) => {
   };
   if (settings.sound) ensureSfx();
 
-  // ---- 歌词蓝图与幕管理 ----
-  let acts = [];
+  // ---- 蓝图（整曲单列滚动世界） ----
   let linesNorm = [];
-  let curActIx = -1;
-  let blueprint = null; // 当前幕 {items, tasks, guides, endTime}
-  let mountedItems = [];
+  let blueprint = null; // {items, tasks, guides, docW, docH, lineTop}
   let lastSongKey = songKeyOf(ctx.song);
   let lastThemeSig = "";
   let disposed = false;
@@ -126,75 +118,74 @@ const mountStage = (container, ctx) => {
 
   const applyThemeVars = () => {
     const { fg } = themeOf();
-    const rgb = host.style;
-    rgb.setProperty("--fg", fg);
-    rgb.setProperty("--ph", "#3B3D42");
+    host.style.setProperty("--fg", fg);
+    host.style.setProperty("--ph", "#3B3D42");
   };
 
   const unmountBlueprint = () => {
-    for (const it of mountedItems) {
+    if (!blueprint) return;
+    for (const it of blueprint.items) {
       if (it.node && it.node.parentNode) it.node.remove();
       it.node = null;
     }
-    mountedItems = [];
-  };
-
-  const mountBlueprint = (bp) => {
-    unmountBlueprint();
-    blueprint = bp;
-    view.mount(bp.items);
-    mountedItems = bp.items.slice();
-    engine.setModel({ items: bp.items, tasks: bp.tasks, guides: bp.guides });
-    engine.waitCount = bp.tasks.length;
-    engine.seekTo(ctx.lyricTime.get());
-  };
-
-  const rebuildActs = () => {
-    linesNorm = normLines(ctx.lines);
-    acts = splitActs(linesNorm);
-    curActIx = -1;
-    unmountBlueprint();
     blueprint = null;
   };
 
-  const ensureAct = (time) => {
-    if (!acts.length) return;
-    let ix = -1;
-    for (let i = 0; i < acts.length; i++) {
-      const a = acts[i];
-      if (time >= a.lines[0].start - 1.2 && time < a.until + 2.5) {
-        ix = i;
+  const mountBlueprint = () => {
+    unmountBlueprint();
+    const { accent, fg } = themeOf();
+    const items = [];
+    const tasks = [];
+    const card = buildTitleCard(ctx.song, view.W, view.H, { accent });
+    if (card) {
+      items.push(card.item);
+      tasks.push(card.task);
+    }
+    const bp = buildBlueprint(linesNorm, view.W, view.H, { accent, fg });
+    items.push(...bp.items);
+    tasks.push(...bp.tasks);
+    blueprint = { items, tasks, guides: bp.guides, docW: bp.docW, docH: bp.docH, lineTop: bp.lineTop };
+    view.clearWorld();
+    view.setWorldSize(blueprint.docW, blueprint.docH);
+    view.mount(items);
+    engine.setModel({ items, tasks, guides: bp.guides });
+    engine.propagateGates();
+  };
+
+  const rebuild = () => {
+    linesNorm = normLines(ctx.lines);
+    mountBlueprint();
+    // 滚动对齐当前句
+    scrollTarget = targetSyFor(ctx.lyricTime.get());
+    view.setScroll(0, scrollTarget);
+    engine.frontier = scrollTarget + view.H;
+    engine.seekTo(ctx.lyricTime.get(), scrollTarget);
+  };
+
+  // ---- 滚动跟随：目标 sy 让当前行保持在视口上 1/3；平滑逼近 ----
+  let scrollTarget = 0;
+  const targetSyFor = (time) => {
+    if (!blueprint) return 0;
+    // 找当前句
+    let cur = null;
+    for (const l of linesNorm)
+      if (time >= l.start && time < l.end) {
+        cur = l;
         break;
       }
-    }
-    if (ix < 0) {
-      // 幕间隙：找下一幕
-      for (let i = 0; i < acts.length; i++)
-        if (acts[i].lines[0].start >= time) {
-          ix = i;
+    if (!cur) {
+      // 句间隙：取上一句或下一句中更近者
+      for (const l of linesNorm)
+        if (l.start >= time) {
+          cur = l;
           break;
         }
-      if (ix < 0) ix = acts.length - 1;
+      if (!cur && linesNorm.length) cur = linesNorm[linesNorm.length - 1];
     }
-    if (ix === curActIx) return;
-
-    const { accent, fg } = themeOf();
-    const bp = { items: [], tasks: [], guides: [], endTime: 0 };
-    if (ix === 0) {
-      const card = buildTitleCard(ctx.song, view.W, view.H, { accent });
-      if (card) {
-        bp.items.push(card.item);
-        bp.tasks.push(card.task);
-      }
-    }
-    const actBp = buildActBlueprint(acts[ix], view.W, view.H, { accent, fg, first: ix === 0 });
-    bp.items.push(...actBp.items);
-    bp.tasks.push(...actBp.tasks);
-    bp.guides.push(...actBp.guides);
-    bp.endTime = actBp.endTime;
-    bp.start = acts[ix].lines[0].start;
-    curActIx = ix;
-    mountBlueprint(bp);
+    if (!cur) return 0;
+    const top = blueprint.lineTop.get(cur.index);
+    if (!Number.isFinite(top)) return 0;
+    return clamp(top - view.H * 0.34, 0, Math.max(0, blueprint.docH - view.H));
   };
 
   // ---- intro 封面 ----
@@ -209,7 +200,6 @@ const mountStage = (container, ctx) => {
   };
   view.makeIntro(coverOf(), (ctx.song && ctx.song.title) || "Folia");
   view.intro.classList.add("on");
-  view.hud.classList.add("on");
   applyThemeVars();
 
   let introGone = false;
@@ -241,78 +231,66 @@ const mountStage = (container, ctx) => {
       lastFrameTime = time;
       engine.songTime = time;
 
-      // 当前行中心（flock 目标）
+      // 当前行中心（flock 目标，世界坐标）
       const lineIx = ctx.getLineIndex ? ctx.getLineIndex() : -1;
       if (lineIx !== lastLine) {
         lastLine = lineIx;
-        const l = linesNorm.find((x) => x.index === lineIx) || null;
-        if (l && blueprint) {
-          const it = blueprint.items.find((x) => x.kind === "text" && x.task && x.task.id === `line-${l.index}`);
+        if (blueprint) {
+          const it = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === lineIx);
           if (it) engine.currentLineCenter = { x: it.tb.x + it.tb.w / 2, y: it.tb.y + it.tb.h / 2 };
-        } else engine.currentLineCenter = null;
+          else engine.currentLineCenter = null;
+        }
       }
 
-      ensureAct(time);
-      // 唱过的旧行淡出
-      if (blueprint)
-        for (const it of blueprint.items) {
-          if (it.kind !== "text" || !it.task) continue;
-          const l = linesNorm[it.task.id.startsWith("line-") ? Number(it.task.id.slice(5)) : -1];
-          const target = it.done ? (l && time > l.end + 4 ? 0.32 : 1) : 1;
-          if (it.fade !== target) {
-            it.fade += (target - it.fade) * 0.06;
-            it.v++;
-          }
-        }
+      // 滚动跟随目标（句切换/时间推进都更新）
+      scrollTarget = targetSyFor(time);
     }
-    // 引擎每帧都步进（暂停时光标仍呼吸/漂移；dt 用真实帧差近似）
+
+    // 视图平滑逼近滚动目标（每帧一步，与 tempo 无关的真实时间）
+    const sy = view.vp.sy;
+    const k = 1 - Math.exp(-0.055 * 16.7); // ~每帧 8% 逼近
+    const next = sy + (scrollTarget - sy) * Math.min(1, k * 2.2);
+    view.setScroll(0, Math.abs(scrollTarget - sy) < 0.5 ? scrollTarget : next);
+
     engine.step(0.016);
+
+    // 唱过的旧行淡出（世界坐标行，按行结束时间）
+    if (blueprint)
+      for (const it of blueprint.items) {
+        if (it.kind !== "text" || !it.task) continue;
+        const l = linesNorm[it.lineIndex];
+        const target = it.done ? (l && time > l.end + 6 ? 0.34 : 1) : 1;
+        if (it.fade !== target) {
+          it.fade += (target - it.fade) * 0.05;
+          it.v++;
+        }
+      }
     view.render(engine);
 
     if (paused !== lastPaused) {
       lastPaused = paused;
       if (sfx) sfx.setOn(!!settings.sound && !paused);
     }
-
-    // HUD 状态（低频）
-    if (!hudT || ts - hudT > 300) {
-      hudT = ts;
-      const done = engine.doneCount;
-      const total = engine.tasks.length;
-      const workers = engine.cursors.length;
-      view.status.innerHTML = `<b>${workers}</b> agents · <b>${done}</b>/${total} lines`;
-      view.barFill.style.width = total ? `${Math.round((done / total) * 100)}%` : "0%";
-      const busy = engine.cursors.filter((c) => c.task).slice(-5);
-      const key = busy.map((c) => c.id).join(",");
-      if (key !== view._dots) {
-        view._dots = key;
-        view.dots.innerHTML = busy.map((c) => `<i style="background:${c.color}" title="${c.name}">${c.name[0]}</i>`).join("");
-      }
-    }
   });
-  let hudT = 0;
 
-  // 跨句校准：句切换/暂停翻转时按播放时钟 seek（行内交给打字机自己走）
+  // 跨句校准 + seek：句切换/暂停翻转时把打字进度按播放时钟落位
   ctx.onLyricTime && ctx.onLyricTime((time) => {
     if (disposed) return;
     const lineIx = ctx.getLineIndex ? ctx.getLineIndex() : -1;
     const paused = ctx.isPaused ? ctx.isPaused() : false;
     if (lineIx !== lastLine || paused !== lastPaused) {
-      engine.seekTo(time);
+      scrollTarget = targetSyFor(time);
+      engine.seekTo(time, scrollTarget);
     }
   });
 
-  // 尺寸：重建当前幕
-  ctx.onResize && ctx.onResize(() => {
+  // 尺寸：整曲重排（世界单列重算 y）
+  ctx.onResize && ctx.onResize((size) => {
     if (disposed) return;
-    const w = Math.max(320, container.clientWidth || window.innerWidth);
-    const h = Math.max(240, container.clientHeight || window.innerHeight);
+    const w = Math.max(320, (size && size.width) || container.clientWidth || window.innerWidth);
+    const h = Math.max(240, (size && size.height) || container.clientHeight || window.innerHeight);
     view.measure(w, h);
-    if (curActIx >= 0) {
-      const time = ctx.lyricTime.get();
-      curActIx = -1;
-      ensureAct(time);
-    }
+    rebuild();
   });
 
   // 设置/主题/换歌
@@ -322,63 +300,46 @@ const mountStage = (container, ctx) => {
     const songKey = songKeyOf(ctx.song);
     const themeChanged = themeSig() !== lastThemeSig;
     const songChanged = songKey !== lastSongKey;
-    const densityChanged = next.density !== settings.density;
-    const speedChanged = next.speed !== settings.speed;
-    const soundChanged = next.sound !== settings.sound;
     settings = next;
 
     if (songChanged) {
       lastSongKey = songKey;
-      rebuildActs();
+      rebuild();
       view.makeIntro(coverOf(), (ctx.song && ctx.song.title) || "Folia");
       introGone = false;
       view.intro.classList.remove("gone");
       view.intro.classList.add("on");
       clearTimeout(introTimer);
       setTimeout(dismissIntro, 1600);
-    }
-    if (themeChanged) {
+    } else if (themeChanged) {
       lastThemeSig = themeSig();
       applyThemeVars();
-      // 重建当前幕换色
-      if (curActIx >= 0) {
-        const time = ctx.lyricTime.get();
-        curActIx = -1;
-        ensureAct(time);
-      }
+      rebuild();
     }
-    if (densityChanged) engine.density = Number(settings.density) || 1;
-    if (speedChanged) engine.speed = Number(settings.speed) || 1;
-    if (soundChanged) {
-      if (settings.sound) ensureSfx();
-      else if (sfx) sfx.setOn(false);
-    }
+    engine.density = Number(settings.density) || 1;
+    engine.speed = Number(settings.speed) || 1;
+    if (settings.sound) ensureSfx();
+    else if (sfx) sfx.setOn(false);
   });
 
-  // 静态预览（样式选择器）：直接补完当前句为止的两行
+  // 静态预览（样式选择器）：直接补完前几行，光标 flock 环绕
   if (ctx.staticMode) {
     const time = Number.isFinite(ctx.staticLineIndex) && ctx.lines[ctx.staticLineIndex]
       ? ctx.lines[ctx.staticLineIndex].startTime
       : ctx.lines?.[0]?.startTime || 0;
-    rebuildActs();
-    ensureAct(time);
-    if (blueprint) {
-      engine.songTime = time + 8;
-      engine.seekTo(engine.songTime);
-      for (const it of blueprint.items) {
-        it.vis = true;
-        it.done = true;
-        if (it.kind === "text") it.shown = it.total;
-        it.styled = true;
-        it.v++;
-      }
-      engine.flocking = true;
-      for (let i = 0; i < 14; i++) {
-        const p = engine.fromViewport(view.W * (0.2 + 0.6 * Math.random()), view.H * (0.2 + 0.6 * Math.random()));
-        const c = engine.makeCursor(p.x, p.y);
-        c.follow = true;
-        engine.cursors.push(c);
-      }
+    rebuild();
+    engine.songTime = time;
+    const sy = scrollTarget;
+    view.setScroll(0, sy);
+    engine.frontier = sy + view.H;
+    engine.seekTo(time + 10, sy);
+    engine.flocking = true;
+    engine.currentLineCenter = null;
+    for (let i = 0; i < 14; i++) {
+      const p = engine.fromViewport(view.W * (0.2 + 0.6 * Math.random()), view.H * (0.25 + 0.5 * Math.random()));
+      const c = engine.makeCursor(p.x, p.y);
+      c.follow = true;
+      engine.cursors.push(c);
     }
     view.render(engine);
     const stop = setInterval(() => engine.follow(0.016, engine.cursors), 16);
@@ -388,7 +349,7 @@ const mountStage = (container, ctx) => {
     };
   }
 
-  // 鼠标跟随：宿主容器不收事件（pointer-events:none），监听 window 但只取坐标
+  // 鼠标跟随：宿主容器不收事件（pointer-events:none），监听 window 只取坐标
   const onMove = (e) => {
     const r = root.getBoundingClientRect();
     engine.mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -403,9 +364,9 @@ const mountStage = (container, ctx) => {
   };
   window.addEventListener("pointerdown", unlock, { passive: true });
 
-  // 启动：先建第一幕（intro 期间 clock 已走）
-  rebuildActs();
-  ensureAct(ctx.lyricTime.get());
+  // 启动
+  rebuild();
+  engine.seekTo(ctx.lyricTime.get(), scrollTarget);
 
   return () => {
     disposed = true;

@@ -6,6 +6,8 @@ export const STYLE = `
 :host{all:initial}
 *{box-sizing:border-box}
 .stage{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.port{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.world{position:absolute;left:0;top:0;will-change:transform}
 .layer{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .it{position:absolute;left:0;top:0;transform-origin:0 0}
 .it.t{color:var(--fg,#f4f4f5);white-space:pre-wrap;word-break:break-word}
