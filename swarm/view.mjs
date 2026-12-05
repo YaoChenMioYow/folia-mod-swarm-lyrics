@@ -108,6 +108,8 @@ export class View {
     this.root = root;
     root.innerHTML = `<style>${STYLE}</style>
 <div class="stage">
+  <div class="grid"></div>
+  <div class="dust"></div>
   <div class="port">
     <div class="world"></div>
   </div>
@@ -117,6 +119,7 @@ export class View {
   <div class="badges"></div>
   <div class="cursors"></div>
   <div class="rulers"></div>
+  <svg class="trails"></svg>
   <div class="vignette"></div>
 </div>`;
     const $ = (s) => root.querySelector(s);
@@ -130,6 +133,13 @@ export class View {
     this.cursorsEl = $(".cursors");
     this.rulers = $(".rulers");
     this.vignette = $(".vignette");
+    this.grid = $(".grid");
+    this.dustEl = $(".dust");
+    this.trailsEl = $(".trails");
+    this.cursorTrails = new Map(); // id → 近若干帧位置
+    this._trailS = "";
+    this.sparks = [];
+    this.sparkSvg = null;
     this.cursorEls = new Map();
     this._ovS = "";
     this._ovB = "";
@@ -289,9 +299,11 @@ export class View {
       const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : 0);
       n.style.transformOrigin = `${ox}px ${it.tb.y - it.y}px`;
     }
-    if (it.fade !== it._fade) {
-      it._fade = it.fade;
-      n.style.opacity = String(it.fade);
+    // 透明度 = 已唱淡出 × 当前句聚焦（非当前句压暗）
+    const op = it.fade * (it.focus == null ? 1 : it.focus);
+    if (op !== it._fade) {
+      it._fade = op;
+      n.style.opacity = String(op);
     }
     // 行级色晕（lineEnd 脉冲）：柔和外发光
     if (it.halo !== it._halo) {
@@ -360,6 +372,113 @@ export class View {
       }
   }
 
+  // 光标拖尾：记录每只光标近几帧屏幕位置，绘制渐隐折线
+  renderTrails(E) {
+    const vp = E.vp;
+    const now = performance.now() / 1000;
+    for (const c of E.cursors) {
+      const X = c.sticky ? c.x : c.x - vp.sx + vp.ox;
+      const Y = c.sticky ? c.y : c.y - vp.sy + vp.oy;
+      let t = this.cursorTrails.get(c.id);
+      if (!t) {
+        t = { pts: [], color: c.color };
+        this.cursorTrails.set(c.id, t);
+      }
+      const last = t.pts[t.pts.length - 1];
+      // 只在移动足够远时记点（避免抖动累积）
+      if (!last || Math.hypot(X - last.x, Y - last.y) > 7) t.pts.push({ x: X, y: Y, t: now });
+      while (t.pts.length > 9) t.pts.shift();
+      // 清掉过老的点（停住时尾巴自然消失）
+      while (t.pts.length && now - t.pts[0].t > 0.4) t.pts.shift();
+    }
+    for (const [id] of this.cursorTrails) if (!E.cursors.some((c) => c.id === id)) this.cursorTrails.delete(id);
+
+    let s = "";
+    for (const t of this.cursorTrails.values()) {
+      if (t.pts.length < 2) continue;
+      for (let i = 1; i < t.pts.length; i++) {
+        const a = t.pts[i - 1];
+        const b = t.pts[i];
+        const age = now - b.t;
+        const op = Math.max(0, 1 - age / 0.4) * (i / t.pts.length) * 0.55;
+        if (op <= 0.01) continue;
+        s += `<line x1="${f1(a.x)}" y1="${f1(a.y)}" x2="${f1(b.x)}" y2="${f1(b.y)}" stroke="${t.color}" stroke-width="${(1 + (i / t.pts.length) * 1.6).toFixed(2)}" stroke-linecap="round" opacity="${op.toFixed(3)}"/>`;
+      }
+    }
+    if (s !== this._trailS) {
+      this.trailsEl.innerHTML = s;
+      this._trailS = s;
+    }
+  }
+
+  // 建字火花：字被建成时溅几粒同色小点，在 render 里推进
+  spawnSpark(x, y, color) {
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 20 + Math.random() * 60;
+      this.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 18, life: 0.45 + Math.random() * 0.2, age: 0, color });
+    }
+    if (this.sparks.length > 90) this.sparks.splice(0, this.sparks.length - 90);
+  }
+
+  renderSparks(dt) {
+    let s = "";
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const p = this.sparks[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 120 * dt;
+      const k = 1 - p.age / p.life;
+      s += `<circle cx="${f1(p.x)}" cy="${f1(p.y)}" r="${(1.2 + k * 1.8).toFixed(2)}" fill="${p.color}" opacity="${(k * 0.85).toFixed(3)}"/>`;
+    }
+    if (s !== this._sparkS) {
+      this._sparkS = s;
+      this.sparkSvg ||= (() => {
+        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        this.trailsEl.appendChild(g);
+        return g;
+      })();
+      this.sparkSvg.innerHTML = s;
+    }
+  }
+
+  // 环境浮尘：随机初始化一批缓慢上浮的微光点
+  seedDust(count = 26) {
+    if (this._dustOn) return;
+    this._dustOn = true;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < count; i++) {
+      const dot = document.createElement("i");
+      const x = Math.random() * 100;
+      const y = 55 + Math.random() * 50;
+      const dur = 9 + Math.random() * 14;
+      dot.style.cssText = `left:${x.toFixed(2)}%;top:${y.toFixed(2)}%;animation-duration:${dur.toFixed(1)}s;animation-delay:-${(Math.random() * dur).toFixed(1)}s;--dx:${(Math.random() * 40 - 20).toFixed(0)}px;--dy:-${(80 + Math.random() * 160).toFixed(0)}px;opacity:0;`;
+      frag.appendChild(dot);
+    }
+    this.dustEl.appendChild(frag);
+  }
+
+  // 当前句聚焦：非当前句压暗并按进度给出下划线
+  focusLine(E, lineIndex, progress) {
+    const items = (E.items || []).filter((x) => x.kind === "text");
+    for (const it of items) {
+      if (it.fade < 0.3) continue; // 已唱旧行交给 fade 逻辑
+      const isCur = it.lineIndex === lineIndex;
+      const target = isCur || lineIndex < 0 ? 1 : 0.62;
+      if (it.focus == null) it.focus = 1;
+      if (Math.abs(it.focus - target) > 0.004) {
+        it.focus += (target - it.focus) * 0.09;
+        it.v++;
+      }
+    }
+    this.progress = progress;
+  }
+
   renderOverlay(E) {
     const vp = E.vp;
     const W = this.W;
@@ -403,6 +522,20 @@ export class View {
               s += `<rect x="${f1(hx - 3.5)}" y="${f1(hy - 3.5)}" width="7" height="7" fill="#fff" stroke="${col}" stroke-width="1"/>`;
           if (v.badge && w > 0) b += `<div class="badge" style="left:${f1(x + w / 2)}px;top:${f1(y + h + 8)}px;background:${col}">${v.badge}</div>`;
         }
+      }
+    }
+    // 当前句进度下划线：随演唱时间从左填到右
+    if (this.progress != null && E.currentLineCenter && this.progress > 0) {
+      const items = (E.items || []).filter((x) => x.kind === "text" && x.focus > 0.9);
+      for (const it of items) {
+        if (!it.vis) continue;
+        const b = { x: it.x + it.dx, y: it.y + it.dy };
+        const w = it.tb.w * it.scale;
+        const y = b.y + it.tb.h + 6;
+        const cx = b.x + w / 2;
+        const half = (w / 2) * this.progress;
+        const col = it.rowTint || "#0D99FF";
+        s += `<line x1="${f1(cx - half)}" x2="${f1(cx + half)}" y1="${f1(y - vp.sy)}" y2="${f1(y - vp.sy)}" stroke="${col}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>`;
       }
     }
     if (s !== this._ovS) {
@@ -461,11 +594,13 @@ export class View {
       `<div class="ruler-corner" style="opacity:${f1(t)}"></div>`;
   }
 
-  render(E) {
+  render(E, dt) {
     this.syncWorld();
     if (E.items) for (const it of E.items) this.renderItem(it);
     this.renderOverlay(E);
     this.renderCursors(E);
     this.renderRulers(E);
+    this.renderTrails(E);
+    this.renderSparks(dt || 0.016);
   }
 }

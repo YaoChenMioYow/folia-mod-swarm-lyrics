@@ -26,6 +26,16 @@ export const STYLE = `
 .cursor svg{position:absolute;overflow:visible;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.28))}
 .rulers{position:absolute;inset:0;pointer-events:none}
 .vignette{position:absolute;inset:0;pointer-events:none;z-index:1}
+/* Figma 式点阵画布：极淡的点网格 + 径向遮罩，只在中心可见 */
+.grid{position:absolute;inset:0;pointer-events:none;z-index:0;background-image:radial-gradient(rgba(255,255,255,.10) 1px,transparent 1px);background-size:26px 26px;-webkit-mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);opacity:.55;transition:opacity .6s ease}
+.grid.dim{opacity:.22}
+/* 光标拖尾 / 火花层 */
+.trails{position:absolute;inset:0;pointer-events:none;z-index:2;overflow:visible}
+/* 环境浮尘 */
+.dust{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.dust i{position:absolute;display:block;width:2px;height:2px;border-radius:50%;background:rgba(255,255,255,.5);animation:drift linear infinite}
+@keyframes drift{0%{transform:translate(0,0);opacity:0}12%{opacity:.55}88%{opacity:.35}100%{transform:translate(var(--dx,14px),var(--dy,-120px));opacity:0}}
+
 .ruler{position:absolute;background:rgba(28,28,30,.85);pointer-events:none}
 .ruler svg{display:block}
 .ruler-top{top:0;left:0;right:0;height:20px;border-bottom:1px solid rgba(90,90,94,.6)}

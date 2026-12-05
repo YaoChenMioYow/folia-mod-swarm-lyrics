@@ -220,6 +220,7 @@ const mountStage = (folium, container, ctx) => {
     }
   };
   view.makeIntro(coverOf(), (ctx.song && ctx.song.title) || "Folia");
+  view.seedDust();
   view.intro.classList.add("on");
   applyThemeVars();
 
@@ -267,6 +268,14 @@ const mountStage = (folium, container, ctx) => {
       scrollTarget = targetSyFor(time);
     }
 
+    // 当前句聚焦：非当前句压暗；进度用于下划线
+    if (blueprint) {
+      const li = ctx.getLineIndex ? ctx.getLineIndex() : -1;
+      const cur = linesNorm.find((l) => l.index === li);
+      const prog = cur ? clamp((time - cur.start) / Math.max(0.2, cur.end - cur.start), 0, 1) : 0;
+      view.focusLine(engine, li, prog);
+    }
+
     // 视图平滑逼近滚动目标（每帧一步，与 tempo 无关的真实时间）
     const sy = view.vp.sy;
     const k = 1 - Math.exp(-0.055 * 16.7); // ~每帧 8% 逼近
@@ -286,7 +295,7 @@ const mountStage = (folium, container, ctx) => {
           it.v++;
         }
       }
-    view.render(engine);
+    view.render(engine, 0.016);
 
     if (paused !== lastPaused) {
       lastPaused = paused;

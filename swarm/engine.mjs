@@ -776,6 +776,11 @@ export class Engine {
     }
     ch.build = 1;
     it.v++;
+    // 建字火花：在字中心溅几粒同色小点（世界→屏幕）
+    if (this.view.spawnSpark && ch.color) {
+      const scr = this.scr(c);
+      this.view.spawnSpark(scr.x, scr.y - 4, ch.color);
+    }
     if (this.sfx && ch.ch) this.sfx.key(this.scr(c).x, this.vp.vw, c.id, 1, /\s/.test(ch.ch) ? 1 : 0);
     yield* this.wait(0.04);
   }
