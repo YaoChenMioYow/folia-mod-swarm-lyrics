@@ -274,25 +274,47 @@ export class View {
       n.textContent = "";
       n.appendChild(it.full);
     }
-    // 逐字构建：每个 span 的 opacity/clip/blur 由 chars[].build 驱动
+    // 逐字构建（学官方「大字报」）：实色层自下而上扫过（蒙版填充），
+    // 描边层同步互补退场，辉光层永不裁剪——扫描有过程感，辉光不断裂。
     const chars = it.chars || [];
     for (let i = 0; i < chars.length; i++) {
       const c = chars[i];
       if (c._b === c.build) continue;
+      const prev = c._b == null ? 0 : c._b;
       c._b = c.build;
-      const el = c.span;
+      const wrap = c.span;
       if (c.build >= 1) {
-        el.style.opacity = "1";
-        el.style.clipPath = "";
-        el.style.filter = "";
+        wrap.style.opacity = "1";
+        wrap.style.filter = "";
+        // 入场包络：0.94 → 1 轻微「落定」（官方 0.92→1 同款）
+        wrap.style.transform = "scale(1)";
+        wrap.style.transition = "transform .16s cubic-bezier(.2,.8,.2,1)";
+        if (c.ink) c.ink.style.clipPath = "";
+        if (c.outline) c.outline.style.opacity = "0";
       } else if (c.build <= 0) {
-        el.style.opacity = "0";
-        el.style.clipPath = "";
-        el.style.filter = "";
+        wrap.style.opacity = "0";
+        wrap.style.filter = "";
+        if (c.ink) c.ink.style.clipPath = "inset(100% 0 0 0)";
+        if (c.outline) c.outline.style.opacity = "0";
       } else {
-        el.style.opacity = "1";
-        el.style.clipPath = `inset(${((1 - c.build) * 100).toFixed(1)}% 0 0 0)`;
-        el.style.filter = `blur(${((1 - c.build) * 5).toFixed(2)}px)`;
+        wrap.style.opacity = "1";
+        wrap.style.transform = "scale(0.94)";
+        wrap.style.transition = "none";
+        wrap.style.filter = `blur(${((1 - c.build) * 2.2).toFixed(2)}px)`;
+        const done = c.build * 100;
+        if (c.ink) {
+          c.ink.style.clipPath = `inset(${(100 - done).toFixed(1)}% 0 0 0)`;
+          // 描边只在未填色的上段出现，形成「正在被填」的扫描边
+          c.ink.style.filter = "";
+        }
+        if (c.outline) {
+          c.outline.style.opacity = "1";
+          c.outline.style.clipPath = `inset(0 0 ${done.toFixed(1)}% 0)`;
+        }
+        // 扫描边亮线：填充推进处一道同色微光
+        if (c.build > 0.02 && prev !== c.build) {
+          wrap.style.textShadow = "none";
+        }
       }
     }
     if (it.scale !== 1) {

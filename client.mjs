@@ -12,7 +12,7 @@
 import { View } from "./swarm/view.mjs";
 import { Engine } from "./swarm/engine.mjs";
 import { Sound } from "./swarm/sound.mjs";
-import { buildBlueprint, buildTitleCard, normLines, buildPalette } from "./swarm/lyricsTasks.mjs";
+import { buildBlueprint, normLines, buildPalette } from "./swarm/lyricsTasks.mjs";
 import { BLUE, clamp } from "./swarm/util.mjs";
 
 const DEFAULTS = {
@@ -131,7 +131,8 @@ const mountStage = (folium, container, ctx) => {
   const applyThemeVars = () => {
     const { fg, daylight } = themeOf();
     host.style.setProperty("--fg", fg);
-    host.style.setProperty("--ph", "#3B3D42");
+    host.style.setProperty("--ph", daylight ? "#D9D9DE" : "#3B3D42");
+    view.stage.classList.toggle("daylight", Boolean(daylight));
     const v = view.vignette;
     if (v) {
       v.style.background = daylight
@@ -151,16 +152,11 @@ const mountStage = (folium, container, ctx) => {
 
   const mountBlueprint = () => {
     unmountBlueprint();
-    const { accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale } = themeOf();
+    const { accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale, daylight } = themeOf();
     const items = [];
     const tasks = [];
-    const card = buildTitleCard(ctx.song, view.W, view.H, { accent });
-    if (card) {
-      items.push(card.item);
-      tasks.push(card.task);
-    }
     const bp = buildBlueprint(linesNorm, view.W, view.H, {
-      accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale,
+      accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale, daylight,
       palette: buildPalette({ fg, accent, secondary, wordColors }),
     });
     items.push(...bp.items);

@@ -131,7 +131,11 @@ export function buildBlueprint(lines, W, H, opts = {}) {
   const lineTop = new Map();
   const fontStack = opts.fontStack || `Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
   const fontWeight = opts.fontWeight || 600;
-  const textShadow = opts.textShadow || "0 2px 24px rgba(0,0,0,.45)";
+  const daylight = Boolean(opts.daylight);
+  // 亮色主题：辉光读不出来（浅底上彩色发光≈没画），改压暗影（cinerama 同款结论）
+  const glowAlpha = daylight ? 0.16 : 0.55;
+  const glowRim = daylight ? 0.22 : 0.8;
+  const textShadow = opts.textShadow || (daylight ? "0 1px 12px rgba(0,0,0,.22)" : "0 2px 24px rgba(0,0,0,.45)");
   const fsScale = opts.fontScale || 1; // ctx.getDisplay().lyricsFontScale
   const baseFs = clamp(Math.round(H * 0.062 * fsScale), 26, 64);
   const titleFs = clamp(Math.round(H * 0.088 * fsScale), 38, 84);
@@ -161,13 +165,28 @@ export function buildBlueprint(lines, W, H, opts = {}) {
     for (let ci = 0; ci < norm.length; ci++) {
       const ch = norm[ci];
       const t = charTimes[ci] || { start: l.start, end: l.start + 1 };
-      const span = document.createElement("span");
-      span.textContent = ch;
       const ct = norm.length > 1 ? ci / (norm.length - 1) : 0;
       const col = isHead ? opts.accent : pickColor(palette, (ct * 1.0 + rowShift) % 1);
-      span.style.cssText = `display:inline-block;opacity:0;color:${col};text-shadow:0 0 ${Math.round(fs * 0.5)}px ${hexA(col, isHead ? 0.55 : 0.34)},0 2px 20px rgba(0,0,0,.5);will-change:clip-path,filter;`;
-      full.appendChild(span);
-      chars.push({ ch, span, start: t.start, end: t.end, build: 0, color: col });
+      // 三层结构（学官方「大字报」）：辉光层（透明字身+同色影，永不裁剪）
+      // / 描边层（先显示的部分保留描边，构建推进时退场）/ 实色层（被蒙版扫过）
+      const wrap = document.createElement("span");
+      // 字号池 ±5% 相邻不重复（学 cinerama「避免死字」）：相邻字大小略有差异
+      const jitter = 1 + (((ci * 7 + l.index * 3) % 5) - 2) * 0.019;
+      wrap.style.cssText = `display:inline-block;position:relative;opacity:0;transform:scale(0.94);transition:none;will-change:transform,opacity;font-size:${(fs * jitter).toFixed(2)}px;line-height:${lh}px;`;
+      const glow = document.createElement("span");
+      glow.textContent = ch;
+      glow.style.cssText = `display:inline-block;color:transparent;text-shadow:0 0 ${Math.round(fs * 0.55)}px ${hexA(col, glowAlpha)},0 0 ${Math.round(fs * 0.18)}px ${hexA(col, glowRim)},0 2px 16px rgba(0,0,0,${daylight ? 0.18 : 0.5});`;
+      const outline = document.createElement("span");
+      outline.textContent = ch;
+      outline.style.cssText = `position:absolute;left:0;top:0;color:transparent;-webkit-text-stroke:${(fs * 0.014).toFixed(2)}px ${col};text-shadow:none;`;
+      const ink = document.createElement("span");
+      ink.textContent = ch;
+      ink.style.cssText = `position:absolute;left:0;top:0;color:${col};text-shadow:none;`;
+      wrap.appendChild(glow);
+      wrap.appendChild(outline);
+      wrap.appendChild(ink);
+      full.appendChild(wrap);
+      chars.push({ ch, span: wrap, glow, outline, ink, start: t.start, end: t.end, build: 0, color: col });
     }
 
     const it = {

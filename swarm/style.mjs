@@ -28,7 +28,11 @@ export const STYLE = `
 .vignette{position:absolute;inset:0;pointer-events:none;z-index:1}
 /* Figma 式点阵画布：极淡的点网格 + 径向遮罩，只在中心可见 */
 .grid{position:absolute;inset:0;pointer-events:none;z-index:0;background-image:radial-gradient(rgba(255,255,255,.10) 1px,transparent 1px);background-size:26px 26px;-webkit-mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);mask-image:radial-gradient(ellipse 72% 62% at 50% 46%,#000 22%,transparent 100%);opacity:.55;transition:opacity .6s ease}
-.grid.dim{opacity:.22}
+.grid.dim{opacity:.22}.stage.daylight .grid{background-image:radial-gradient(rgba(0,0,0,.09) 1px,transparent 1px);opacity:.5}
+.stage.daylight .dust i{background:rgba(0,0,0,.35)}
+.stage.daylight .rtext{fill:#5a5a5e}
+.stage.daylight .hud{background:rgba(255,255,255,.72);color:#1a1a1e;box-shadow:0 8px 24px rgba(0,0,0,.12),inset 0 0 0 1px rgba(0,0,0,.06)}
+
 /* 光标拖尾 / 火花层 */
 .trails{position:absolute;inset:0;pointer-events:none;z-index:2;overflow:visible}
 /* 环境浮尘 */
