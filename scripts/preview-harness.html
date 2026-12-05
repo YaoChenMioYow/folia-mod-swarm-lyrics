@@ -41,7 +41,12 @@ const ctx = {
   lyricTime: { get: () => nowSec },
   getLineIndex: () => lineIx,
   isPaused: () => false,
-  getTheme: () => ({ primaryColor: "#f4f4f5", accentColor: "#0D99FF" }),
+  getTheme: () => ({
+    primaryColor: "#f4f4f5",
+    secondaryColor: "#b8a6ff",
+    accentColor: "#ff5c8a",
+    wordColors: ["#ff5c8a", "#c084fc", "#7dd3fc", "#fbbf24"],
+  }),
   getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "#0D99FF" }),
   getDisplay: () => ({ showText: true }),
   onFrame: (fn) => { frameFns.push(fn); },

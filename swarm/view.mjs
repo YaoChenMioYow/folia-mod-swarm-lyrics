@@ -293,6 +293,18 @@ export class View {
       it._fade = it.fade;
       n.style.opacity = String(it.fade);
     }
+    // 行级色晕（lineEnd 脉冲）：柔和外发光
+    if (it.halo !== it._halo) {
+      it._halo = it.halo;
+      if (it.halo > 0.01) {
+        const c = it.haloColor || "#0D99FF";
+        const a = (it.halo * 0.55).toFixed(3);
+        n.style.filter = `drop-shadow(0 0 ${(it.halo * 22).toFixed(1)}px ${c}${Math.round(it.halo * 140).toString(16).padStart(2, "0")})`;
+        n.style.opacity = "1";
+      } else {
+        n.style.filter = "";
+      }
+    }
   }
 
   // 单个字单元的世界矩形（拉框建字用）。逐字 span 已内联在 DOM，直接量。

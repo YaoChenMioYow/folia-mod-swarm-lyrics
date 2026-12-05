@@ -726,24 +726,42 @@ export class Engine {
       it.v++;
       return;
     }
-    // 打框：十字准星从字的左上角拉到右下角（小框，0.1~0.2s）
+    // 打框：从字的某个角随机起笔，四种对角 + 三种路径形态，避免千篇一律
     c.shape = "cross";
     const pad = Math.min(4, r.w * 0.06);
     const b = { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 };
-    yield* this.moveTo(c, { x: b.x, y: b.y }, { speed: 2.2 });
-    c.press = 1;
-    if (this.sfx) this.sfx.press(this.scr(c).x, this.vp.vw);
-    const ghost = { x: b.x, y: b.y, w: 0, h: 0 };
-    c.ov = () => [{ t: "box", b: ghost, color: "blue", handles: false }];
-    yield* this.moveTo(c, { x: b.x + b.w, y: b.y + b.h }, {
-      speed: 2.6,
-      drag: true,
-      bend: 0,
-      onStep: () => {
-        ghost.w = Math.max(0, c.x - b.x);
-        ghost.h = Math.max(0, c.y - b.y);
-      },
-    });
+    // 起角：0=左上 1=右上 2=左下 3=右下
+    const from = Math.floor(rand(0, 4));
+    const sx0 = from === 1 || from === 3 ? b.x + b.w : b.x;
+    const sy0 = from === 2 || from === 3 ? b.y + b.h : b.y;
+    const ex = from === 1 || from === 3 ? b.x : b.x + b.w;
+    const ey = from === 2 || from === 3 ? b.y : b.y + b.h;
+    const style = Math.floor(rand(0, 3)); // 0=对角直拉 1=先横后纵 2=先纵后横
+    yield* this.click(c);
+    const ghost = { x: sx0, y: sy0, w: 0, h: 0 };
+    const growTo = () => {
+      ghost.x = Math.min(sx0, c.x);
+      ghost.y = Math.min(sy0, c.y);
+      ghost.w = Math.abs(c.x - sx0);
+      ghost.h = Math.abs(c.y - sy0);
+    };
+    c.ov = () => [{ t: "box", b: ghost, color: from % 2 ? "blue" : "red", handles: false }];
+    if (style === 0) {
+      // 对角直接拖
+      yield* this.moveTo(c, { x: ex, y: ey }, { speed: rand(2.0, 3.0), drag: true, bend: 0, onStep: growTo });
+    } else if (style === 1) {
+      // 先拉横边，再拉竖边
+      yield* this.moveTo(c, { x: ex, y: sy0 }, { speed: rand(2.2, 3.2), drag: true, bend: 0, onStep: growTo });
+      yield* this.moveTo(c, { x: ex, y: ey }, { speed: rand(1.8, 2.6), drag: true, bend: 0, onStep: growTo });
+    } else {
+      // 先拉竖边，再拉横边
+      yield* this.moveTo(c, { x: sx0, y: ey }, { speed: rand(2.2, 3.2), drag: true, bend: 0, onStep: growTo });
+      yield* this.moveTo(c, { x: ex, y: ey }, { speed: rand(1.8, 2.6), drag: true, bend: 0, onStep: growTo });
+    }
+    ghost.x = b.x;
+    ghost.y = b.y;
+    ghost.w = b.w;
+    ghost.h = b.h;
     c.ov = null;
     c.press = 0;
     c.shape = "arrow";
@@ -762,12 +780,28 @@ export class Engine {
     yield* this.wait(0.04);
   }
 
-  // 行收尾（依赖全部字完成）：做选择框高亮，标题行 step-up 放大
+  // 行收尾（依赖全部字完成）：整行辉光脉冲 + 选择框高亮，标题行 step-up 放大
   *lineEnd(c, t) {
     const it = t.spec.it;
     it.vis = true;
     it.done = true;
     it.v++;
+    // 行级色晕：以行主色打一层柔光，脉冲一亮一落（华丽感）
+    const b = this.bounds(it);
+    c.shape = "arrow";
+    c.ov = () => [{ t: "box", b, color: "blue", handles: false }];
+    const tint = it.rowTint || it.palette && it.palette[0] || "#0D99FF";
+    it.halo = 0;
+    it.haloColor = tint;
+    let hk = 0;
+    while (hk < 1) {
+      hk = Math.min(1, hk + (yield) / 0.42);
+      it.halo = Math.sin(Math.PI * hk) * 0.5; // 0→峰→0
+      it.v++;
+    }
+    it.halo = 0;
+    it.v++;
+    c.ov = null;
     if (t.spec.grow) {
       const steps = [24, 32, 40, 48, 56, 64, 72, 88, 104].filter((s) => s < it.fs && s > 18);
       let gi = 0;

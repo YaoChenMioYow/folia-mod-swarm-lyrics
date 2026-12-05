@@ -24,6 +24,46 @@ const hexA = (hex, a) => {
   return `rgba(${r},${g},${b},${a})`;
 };
 
+/** 主题色板：wordColors 优先，其次 primary/accent/secondary 轮转，保证每行有渐变感。 */
+export function buildPalette(opts = {}) {
+  const list = [];
+  const push = (c) => {
+    if (typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c) && !list.includes(c)) list.push(c);
+  };
+  const wc = opts.wordColors;
+  if (Array.isArray(wc)) for (const c of wc) push(c);
+  push(opts.fg);
+  push(opts.accent);
+  push(opts.secondary);
+  if (list.length < 3) {
+    push("#f4f4f5");
+    push("#0D99FF");
+  }
+  return list;
+}
+
+/** 按长度在色板里取第 t（0~1）个颜色（线性插值于相邻色之间）。 */
+export function pickColor(palette, t) {
+  if (!palette || !palette.length) return "#f4f4f5";
+  if (palette.length === 1) return palette[0];
+  const pos = Math.max(0, Math.min(1, t)) * (palette.length - 1);
+  const i = Math.floor(pos);
+  const f = pos - i;
+  const a = hexRgb(palette[i]);
+  const b = hexRgb(palette[Math.min(palette.length - 1, i + 1)]);
+  if (!a || !b) return palette[i];
+  const mix = (x, y) => Math.round(x + (y - x) * f);
+  return rgbHex(mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]));
+}
+
+const hexRgb = (hex) => {
+  const v = String(hex || "").replace("#", "");
+  if (v.length === 3) return [parseInt(v[0] + v[0], 16), parseInt(v[1] + v[1], 16), parseInt(v[2] + v[2], 16)];
+  if (v.length >= 6) return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+  return null;
+};
+const rgbHex = (r, g, b) => `#${[r, g, b].map((n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, "0")).join("")}`;
+
 /** 把 ctx.lines 的行转成普通化结构（含词级时间戳）。 */
 export function normLines(lines) {
   return (lines || [])
@@ -113,16 +153,21 @@ export function buildBlueprint(lines, W, H, opts = {}) {
 
     // 每个可见字一个 <span>：既能独立测量矩形，也能独立构建（clip 逐字）
     const full = document.createElement("div");
-    full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.035).toFixed(2)}px;color:${isHead ? opts.accent : opts.fg};text-shadow:${isHead ? `0 0 40px ${hexA(opts.accent, 0.35)}` : textShadow};`;
-    const chars = []; // { ch, span, start, end, build }
+    full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.035).toFixed(2)}px;color:${opts.fg};text-shadow:${textShadow};`;
+    // 逐字着色：沿行在主题色板上渐变，行间再做整体色相偏移（每行都不同）
+    const palette = opts.palette || buildPalette(opts);
+    const rowShift = (l.index * 0.27) % 1;
+    const chars = []; // { ch, span, start, end, build, color }
     for (let ci = 0; ci < norm.length; ci++) {
       const ch = norm[ci];
       const t = charTimes[ci] || { start: l.start, end: l.start + 1 };
       const span = document.createElement("span");
       span.textContent = ch;
-      span.style.cssText = "display:inline-block;opacity:0;will-change:clip-path,filter;";
+      const ct = norm.length > 1 ? ci / (norm.length - 1) : 0;
+      const col = isHead ? opts.accent : pickColor(palette, (ct * 1.0 + rowShift) % 1);
+      span.style.cssText = `display:inline-block;opacity:0;color:${col};text-shadow:0 0 ${Math.round(fs * 0.5)}px ${hexA(col, isHead ? 0.55 : 0.34)},0 2px 20px rgba(0,0,0,.5);will-change:clip-path,filter;`;
       full.appendChild(span);
-      chars.push({ ch, span, start: t.start, end: t.end, build: 0 });
+      chars.push({ ch, span, start: t.start, end: t.end, build: 0, color: col });
     }
 
     const it = {
@@ -149,6 +194,8 @@ export function buildBlueprint(lines, W, H, opts = {}) {
       fade: 1,
       charTimes,
       chars, // 逐字单元（拉框建字用）
+      palette,
+      rowTint: isHead ? opts.accent : pickColor(palette, rowShift),
       v: 0,
       rv: -1,
     };
@@ -268,7 +315,7 @@ export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
     const top = lineTop.get(lines[i].index);
     const cy = top + H * 0.09; // 行间空隙中部
     const cx = W / 2 + rand(-W * 0.18, W * 0.18);
-    const accent = opts.accent || "#0D99FF";
+    const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
     const kind = Math.floor(rand(0, 4));
     let pts = [];
     let shut = false;
@@ -318,7 +365,7 @@ export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
       pts,
       placed: 0,
       shut,
-      stroke: accent,
+      stroke: pickColor(pal, rand(0, 1)),
       sw: 1.6,
       dash,
       vis: false,
@@ -353,7 +400,7 @@ export function buildDecorations(lines, items, lineTop, W, H, opts = {}) {
  */
 export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
   const out = [];
-  const accent = opts.accent || "#0D99FF";
+  const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
   const docH = opts.docH || Math.max(...lineTop.values(), H) + H;
   // 歌词占据的纵向带（避免压字）
   const bands = items
@@ -419,7 +466,7 @@ export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
       pts,
       placed: 0,
       shut,
-      stroke: accent,
+      stroke: pickColor(pal, rand(0, 1)),
       sw: 1.2,
       dash,
       vis: false,

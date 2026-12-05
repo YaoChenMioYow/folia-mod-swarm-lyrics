@@ -29,7 +29,7 @@ global.window = dom.window;
 global.SVGElement = dom.window.SVGElement;
 global.requestAnimationFrame = (fn) => setTimeout(fn, 16);
 
-const { normLines, buildCharTimes, buildBlueprint, buildTitleCard } = await import(
+const { normLines, buildCharTimes, buildBlueprint, buildTitleCard, buildPalette, pickColor } = await import(
   pathToFileURL(path.resolve(here, "..", "swarm", "lyricsTasks.mjs")).href
 );
 const { Engine } = await import(pathToFileURL(path.resolve(here, "..", "swarm", "engine.mjs")).href);
@@ -107,6 +107,33 @@ console.log("# buildBlueprint 字级单元");
   ok(ys.every((y, i) => i === 0 || y > ys[i - 1]), "行 y 单调递增");
   ok(ys[ys.length - 1] > 600, `整曲总高超出单屏（got ${ys[ys.length - 1]}）`);
   ok(bp.docH > ys[ys.length - 1], "docH 覆盖尾行");
+}
+
+// ---------------------------------------------------------- 主题配色
+console.log("# 主题色板与逐字着色");
+{
+  const pal = buildPalette({ fg: "#f4f4f5", accent: "#ff5c8a", secondary: "#7dd3fc", wordColors: ["#ff5c8a", "#c084fc", "#7dd3fc"] });
+  ok(pal.length >= 3, `色板至少 3 色（got ${pal.length}）`);
+  ok(pal.includes("#ff5c8a") && pal.includes("#c084fc"), "wordColors 进入色板");
+  ok(pickColor(pal, 0) === pal[0], "t=0 取首色");
+  ok(pickColor(pal, 1) === pal[pal.length - 1], "t=1 取末色");
+  const mid = pickColor(pal, 0.5);
+  ok(/^#[0-9a-f]{6}$/.test(mid), `中段插值出合法颜色（${mid}）`);
+  // 逐字着色：同一行内颜色随位置变化
+  // 首行且短文本会走 isHead（单色强调），这里用第二行验证逐字渐变
+  const lines = normLines([
+    { startTime: 0, endTime: 2, fullText: "开头一句比较长的标题行内容" },
+    { startTime: 2.5, endTime: 6, fullText: "一二三四五六" },
+  ]);
+  const bp = buildBlueprint(lines, 1000, 600, { accent: "#ff5c8a", fg: "#f4f4f5", secondary: "#7dd3fc", palette: pal });
+  const it = bp.items.filter((x) => x.kind === "text")[1];
+  const cols = it.chars.filter((c) => c.ch.trim()).map((c) => c.color);
+  ok(cols.every((c) => /^#[0-9a-f]{6}$/.test(c)), "每字有合法颜色");
+  ok(new Set(cols).size >= 2, `行内出现多色渐变（${new Set(cols).size} 色）`);
+  ok(it.rowTint && /^#[0-9a-f]{6}$/.test(it.rowTint), "行主色已记录（色晕用）");
+  // 装饰线也用色板色
+  const decos = bp.tasks.filter((t) => t.spec.idle).map((t) => t.spec.it.stroke);
+  ok(decos.length > 0 && new Set(decos).size >= 2, `装饰线用多色（${new Set(decos).size} 色）`);
 }
 
 // ---------------------------------------------------------- buildTitleCard

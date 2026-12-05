@@ -12,7 +12,7 @@
 import { View } from "./swarm/view.mjs";
 import { Engine } from "./swarm/engine.mjs";
 import { Sound } from "./swarm/sound.mjs";
-import { buildBlueprint, buildTitleCard, normLines } from "./swarm/lyricsTasks.mjs";
+import { buildBlueprint, buildTitleCard, normLines, buildPalette } from "./swarm/lyricsTasks.mjs";
 import { BLUE, clamp } from "./swarm/util.mjs";
 
 const DEFAULTS = {
@@ -114,6 +114,8 @@ const mountStage = (folium, container, ctx) => {
     return {
       accent: /^#[0-9a-fA-F]{6}$/.test(String(settings.accent || "")) ? settings.accent : (t.accentColor || BLUE),
       fg: /^#[0-9a-fA-F]{6}$/.test(String(settings.textColor || "")) ? settings.textColor : (t.primaryColor || "#f4f4f5"),
+      secondary: t.secondaryColor || "#a1a1aa",
+      wordColors: Array.isArray(t.wordColors) ? t.wordColors : null,
       fontStack,
       fontWeight,
       daylight: Boolean(t.isDaylight),
@@ -149,7 +151,7 @@ const mountStage = (folium, container, ctx) => {
 
   const mountBlueprint = () => {
     unmountBlueprint();
-    const { accent, fg, fontStack, fontWeight, fontScale } = themeOf();
+    const { accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale } = themeOf();
     const items = [];
     const tasks = [];
     const card = buildTitleCard(ctx.song, view.W, view.H, { accent });
@@ -157,7 +159,10 @@ const mountStage = (folium, container, ctx) => {
       items.push(card.item);
       tasks.push(card.task);
     }
-    const bp = buildBlueprint(linesNorm, view.W, view.H, { accent, fg, fontStack, fontWeight, fontScale });
+    const bp = buildBlueprint(linesNorm, view.W, view.H, {
+      accent, fg, secondary, wordColors, fontStack, fontWeight, fontScale,
+      palette: buildPalette({ fg, accent, secondary, wordColors }),
+    });
     items.push(...bp.items);
     tasks.push(...bp.tasks);
     blueprint = { items, tasks, guides: bp.guides, docW: bp.docW, docH: bp.docH, lineTop: bp.lineTop };
