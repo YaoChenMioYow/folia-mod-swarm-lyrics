@@ -200,6 +200,7 @@ const mountStage = (container, ctx) => {
   // ---- intro 封面 ----
   const coverOf = () => {
     try {
+      if (ctx.coverUrl) return ctx.coverUrl;
       const c = ctx.getTheme && ctx.getTheme();
       return (c && c.coverUrl) || "";
     } catch {
