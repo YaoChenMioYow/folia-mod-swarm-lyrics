@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>swarm-lyrics preview harness</title>
+<style>
+  html,body{margin:0;height:100%;background:#101014;overflow:hidden}
+  #stage{position:absolute;inset:0}
+  #note{position:fixed;left:10px;top:8px;color:#666;font:12px system-ui;z-index:99}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="note">preview harness</div>
+<script type="module">
+// 演示 harness：stub Folia visualizer ctx，挂载真实模组渲染管线，供截图 preview.jpg。
+const stage = document.getElementById("stage");
+
+const LINES = [
+  { startTime: 0,   endTime: 3.6,  fullText: "夜色漫过窗台" },
+  { startTime: 4,   endTime: 7.6,  fullText: "键盘声还在徘徊" },
+  { startTime: 8,   endTime: 11.8, fullText: "光标落下 群集而来" },
+  { startTime: 12.2, endTime: 16.4, fullText: "把歌词一行行 重新种回来" },
+  { startTime: 17,  endTime: 20.6, fullText: "十字线拉出天空的边界" },
+  { startTime: 21,  endTime: 24.8, fullText: "I 字光束敲下每一个字" },
+  { startTime: 25.2, endTime: 29,  fullText: "群鸟绕着句读盘旋" },
+  { startTime: 29.4, endTime: 33.6, fullText: "直到整首歌被点亮" },
+];
+
+const ctx = {
+  song: { title: "Swarm", artist: "Folia", source: "kugou", id: "demo" },
+  lines: LINES,
+  lyricTime: { get: () => nowSec },
+  getLineIndex: () => lineIx,
+  isPaused: () => false,
+  getTheme: () => ({ primaryColor: "#f4f4f5", accentColor: "#0D99FF" }),
+  getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "#0D99FF" }),
+  getDisplay: () => ({ showText: true }),
+  onFrame: (fn) => { frameFns.push(fn); },
+  onLyricTime: () => {},
+  onResize: () => {},
+  onChange: () => {},
+  audio: { getBands: () => ({ bass: 0.2, lowMid: 0.2, mid: 0.2, vocal: 0.2, treble: 0.2 }) },
+};
+
+const frameFns = [];
+let nowSec = 10.4;
+let lineIx = 2;
+
+const mod = await import("./client.mjs");
+const fakeFolium = {
+  registries: {
+    visualizers: {
+      register: (def) => { def.mount(stage, ctx); },
+    },
+  },
+};
+try {
+  mod.default(fakeFolium);
+} catch (err) {
+  document.getElementById("note").textContent = "MOUNT-ERR: " + (err && err.stack ? err.stack.split("\n").slice(0, 3).join(" | ") : String(err));
+  throw err;
+}
+
+// 驱动一段：从 t=8 打到 t=13 停住（当前句刚打完、flock 中）
+let last = performance.now();
+function tick(t) {
+  const dt = Math.min(0.05, (t - last) / 1000);
+  last = t;
+  nowSec += dt * 2.2; // 加速播放
+  if (nowSec > 13.2) { nowSec = 13.2; }
+  lineIx = nowSec >= 12.2 ? 3 : nowSec >= 8 ? 2 : 1;
+  for (const fn of frameFns) fn(t);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+// 8 秒后定格（够 intro + 两行构建）
+setTimeout(() => { nowSec = 13.2; lineIx = 3; document.getElementById("note").textContent = "READY"; }, 8000);
+</script>
+</body>
+</html>

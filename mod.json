@@ -1,0 +1,12 @@
+{
+  "folium": 2,
+  "id": "swarm-lyrics",
+  "name": "Swarm 光标集群",
+  "version": "1.0.0",
+  "author": "YaoChenMioYow",
+  "description": "一群设计工具光标（crosshair 拉框、I-beam 逐字打字、标尺参考线吸附）把歌词现场「重建」出来的歌词动画：光标集群绕行、随播放进度逐行构建，唱过的行沉淀变暗，句间集群 flock 绕当前句飞行。改编自 Joel Califa 的 Swarm 站与 swarm-cursors 项目（DOM 快照部分未使用，仅移植集群物理与构建编排）。音效为 Web Audio 合成的打字机与玻璃钢琴，默认关闭。",
+  "client": "client.mjs",
+  "preview": "preview.jpg",
+  "permissions": [],
+  "folia": ">=0.8.0"
+}
