@@ -273,21 +273,26 @@ const mountStage = (folium, container, ctx) => {
     mountBlueprint();
     // 滚动对齐当前句
     scrollTarget = targetSyFor(ctx.lyricTime.get());
-    camSy = scrollTarget;
-    camZoom = 1;
+    cam.cy = scrollTarget + view.H * 0.44;
+    cam.cx = view.W / 2;
+    cam.z = 0.94;
     camLastLine = ctx.getLineIndex ? ctx.getLineIndex() : -1;
-    view.setCamera(camSy, camZoom);
+    camPulse = 0;
+    camBeat = 0;
+    camBeatVel = 0;
+    view.applyCamera(0, -scrollTarget, 1);
     engine.frontier = scrollTarget + view.H;
     engine.seekTo(ctx.lyricTime.get(), scrollTarget);
   };
 
-  // ---- 滚动跟随：目标 sy 让当前行保持在视口上 1/3；平滑逼近 ----
+  // ---- 镜头状态（注视点模型）----
   let scrollTarget = 0;
-  // 镜头状态
-  let camSy = 0;
-  let camZoom = 1;
+  const cam = { cx: 0, cy: 0, z: 1 };
   let camLastLine = -1;
-  let camSxCur = 0;
+  let camLastTs = 0;
+  let camBeat = 0;
+  let camBeatVel = 0;
+  let camPulse = 0;
   const targetSyFor = (time) => {
     if (!blueprint) return 0;
     // 找当前句
@@ -384,56 +389,69 @@ const mountStage = (folium, container, ctx) => {
       view.focusLine(engine, li, prog);
     }
 
-    // ---- 运镜（camera）----
-    // 1) 纵向：带缓动 + overshoot 的推进（不是线性跟）
-    //    阻尼用帧率无关的 1-exp(-dt/tau)，tau≈0.22s
-    camSy += (scrollTarget - camSy) * (1 - Math.exp(-0.016 / 0.22));
-    if (Math.abs(scrollTarget - camSy) < 0.4) camSy = scrollTarget;
+    // ---- 运镜（camera）：注视点 + 锚点模型（p' = z*p + t）----
+    // 参考 wenflash（λ=4.2 跟随唱字）、starfield（z 追句）、motionpath（漂移/推近）。
+    // 关键：用真实 dt（帧率无关）；world transform 用正确的焦点公式。
+    const dt = clamp((ts - lastCamTs) / 1000, 0.001, 0.05);
+    lastCamTs = ts;
+    const damp = (tau) => 1 - Math.exp(-dt / tau);
 
-    // 2) 缩放：当前句放大（聚焦），句切换时轻微 overshoot 再回落
     const lineIxNow = ctx.getLineIndex ? ctx.getLineIndex() : -1;
     const curLine = linesNorm.find((l) => l.index === lineIxNow) || null;
-    let zoomTarget = 1;
-    let fx = null;
-    let fy = null;
-    if (curLine && blueprint) {
-      const it = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === lineIxNow);
-      if (it) {
-        // 正在构建时放大更明显，建成后回落（呼吸感）
-        const buildP = it.chars.length
-          ? it.chars.filter((c) => c.build >= 1).length / Math.max(1, it.chars.length)
-          : 1;
-        const breathe = Math.sin(time * 1.6) * 0.008;
-        zoomTarget = 1 + 0.055 * (1 - buildP) + 0.02 * buildP + breathe;
-        // 焦点 = 当前行文字中心（世界坐标 → 视口坐标）
-        fx = it.tb.x + it.tb.w / 2;
-        fy = it.tb.y + it.tb.h / 2 - camSy + 0; // 纵向已在 world transform 里，这里给相对值
-        fy = it.tb.y + it.tb.h / 2;
-      }
-    }
-    // 句切换时 zoom 有一次过冲（1.14 → 回落目标），增强「镜头切换」感
-    if (lineIxNow !== camLastLine) {
-      camLastLine = lineIxNow;
-      camZoom = Math.max(camZoom, zoomTarget + 0.055);
-    }
-    camZoom += (zoomTarget - camZoom) * (1 - Math.exp(-0.016 / 0.16));
-    // 3) 横向：让当前行文字中心靠向视口中心（八档排版下每行 x 不同，镜头横移追）
-    let camSx = 0;
-    if (curLine && blueprint) {
-      const it = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === curLine.index);
-      if (it) {
-        const rowCenterX = it.tb.x + it.tb.w / 2;
-        // 目标：把 rowCenterX 移到视口 52% 处（不完全居中，留呼吸空间）
-        const want = rowCenterX - view.W * 0.52;
-        // 只在此行的可滚动余量内横移（世界比视口宽时才有意义）
-        const maxSx = Math.max(0, blueprint.docW - view.W);
-        if (maxSx > 8) camSx = clamp(want, 0, maxSx);
-      }
-    }
-    camSxCur += (camSx - camSxCur) * (1 - Math.exp(-0.016 / 0.28));
-    view.setCamera(camSy, camZoom, fx, fy == null ? null : fy - camSy, camSxCur);
+    const curIt = curLine && blueprint
+      ? blueprint.items.find((x) => x.kind === "text" && x.lineIndex === lineIxNow)
+      : null;
 
-    engine.step(0.016);
+    // 注视点（世界坐标）：当前行文字中心
+    let wantCx = cam.cx;
+    let wantCy = scrollTarget + view.H * 0.44;
+    let wantZ = 0.94 + camBeat;
+    if (curIt) {
+      const buildP = curIt.chars.length
+        ? curIt.chars.filter((c) => c.build >= 1).length / Math.max(1, curIt.chars.length)
+        : 1;
+      wantCx = curIt.tb.x + curIt.tb.w / 2;
+      // 注视点偏向「当前行 + 下一行之间」：让当前句在视口上半，下方留出下一句，
+      // 画面永远不空（wenflash 的链式排版就是这个效果）
+      const nextTop = blueprint.lineTop.get(curLine.index + 1);
+      const curCy = curIt.tb.y + curIt.tb.h / 2;
+      if (nextTop != null && nextTop > curIt.tb.y) {
+        // 取当前行中心与下一行中心的中点略偏上
+        const nextIt = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === curLine.index + 1);
+        const nextCy = nextIt ? nextIt.tb.y + nextIt.tb.h / 2 : nextTop + curIt.tb.h / 2;
+        wantCy = (curCy + nextCy) / 2 - view.H * 0.04;
+      } else {
+        wantCy = curCy;
+      }
+      // 基准 0.94（视野宽、能看到上下文），当前句构建时推近到 ~1.0，建成回落 0.97
+      const breath = Math.sin(time * 0.55) * 0.006 + Math.sin(time * 0.83 + 1.7) * 0.004;
+      wantZ = 0.94 + 0.075 * (1 - buildP) + 0.03 * buildP + breath + camBeat;
+    }
+    // 换句：镜头脉冲（前馈）+ beat 弹簧注入，形成「推了一刀」
+    if (lineIxNow !== camLastLine) {
+      if (camLastLine >= 0) {
+        camPulse = curIt ? view.H * 0.03 : view.H * 0.018;
+        camBeatVel += 0.9;
+      }
+      camLastLine = lineIxNow;
+    }
+    // beat 弹簧（学 cube：wobV += (-wob*180 - wobV*14)*dt）
+    camBeatVel += (-camBeat * 180 - camBeatVel * 14) * dt;
+    camBeat += camBeatVel * dt;
+
+    const paused0 = ctx.isPaused ? ctx.isPaused() : false;
+    const tauXY = paused0 ? 0.1 : 0.22;
+    cam.cx += (wantCx - cam.cx) * damp(tauXY);
+    cam.cy += (wantCy - cam.cy) * damp(tauXY);
+    cam.z += (wantZ - cam.z) * damp(0.17);
+    camPulse *= Math.exp(-dt * 4.6);
+
+    // 世界 transform：锚点 (0.5W, 0.38H)，tx = ax - z*cx
+    const camAx = view.W * 0.5;
+    const camAy = view.H * 0.44;
+    view.applyCamera(camAx - cam.z * cam.cx, camAy - cam.z * cam.cy + camPulse, cam.z);
+
+    engine.step(dt);
 
     // 景深：按与当前句的纵向距离分配 depth（近 1 / 远 0.35）
     if (blueprint && curLine) {

@@ -202,27 +202,50 @@ export class View {
     this._sy = sy;
   }
 
-  /**
-   * 镜头：滚动 + 缩放 + 焦点。
-   * @param sy 世界纵向滚动
-   * @param zoom 缩放倍率（当前句 1.06~1.14，其他 1.0）
-   * @param focusX/focusY 缩放中心（视口坐标）
-   */
-  setCamera(sy, zoom = 1, focusX = null, focusY = null, sx = 0) {
-    this._sy = sy;
-    this._sx = sx || 0;
-    this._zoom = zoom;
-    this._fx = focusX;
-    this._fy = focusY;
-  }
-
   get camera() {
     return {
       sy: this._sy || 0,
-      zoom: this._zoom == null ? 1 : this._zoom,
-      fx: this._fx,
-      fy: this._fy,
+      zoom: this._camZ == null ? 1 : this._camZ,
+      fx: null,
+      fy: null,
+      tx: this._camTx,
+      ty: this._camTy,
+      z: this._camZ == null ? 1 : this._camZ,
     };
+  }
+
+  /**
+   * 镜头直接写入：世界 transform = translate3d(tx,ty) scale(z)。
+   * 模型 p' = z*p + t（先缩放后平移），调用方负责算 tx/ty。
+   * 覆盖层用 worldToView() 走同一变换，保证光标/框与字不错位。
+   */
+  applyCamera(tx, ty, z) {
+    const key = `${tx.toFixed(2)}|${ty.toFixed(2)}|${z.toFixed(4)}`;
+    if (key === this._camKey) return;
+    this._camKey = key;
+    this._camTx = tx;
+    this._camTy = ty;
+    this._camZ = z;
+    this.world.style.transformOrigin = "0 0";
+    this.world.style.transform = z === 1
+      ? `translate3d(${tx.toFixed(2)}px,${ty.toFixed(2)}px,0)`
+      : `translate3d(${tx.toFixed(2)}px,${ty.toFixed(2)}px,0) scale(${z.toFixed(4)})`;
+  }
+
+  /** 世界坐标 → 视口坐标（覆盖层/光标/参考线跟随镜头） */
+  worldToView(x, y) {
+    const z = this._camZ == null ? 1 : this._camZ;
+    const tx = this._camTx == null ? 0 : this._camTx;
+    const ty = this._camTy == null ? 0 : this._camTy;
+    return { x: z * x + tx, y: z * y + ty };
+  }
+
+  /** 视口坐标 → 世界坐标 */
+  viewToWorld(x, y) {
+    const z = this._camZ == null ? 1 : this._camZ;
+    const tx = this._camTx == null ? 0 : this._camTx;
+    const ty = this._camTy == null ? 0 : this._camTy;
+    return { x: (x - tx) / z, y: (y - ty) / z };
   }
 
   measure(W, H) {
@@ -254,28 +277,13 @@ export class View {
   }
 
   syncWorld() {
-    const vp = this.vp;
     const cam = this.camera;
-    const key = `${vp.sy}|${vp.sx}|${cam.zoom}|${cam.fx}|${cam.fy}`;
+    // 若已由 applyCamera 写入精确变换，则不再覆盖
+    if (this._camKey) return;
+    const key = `${cam.sy}|${cam.zoom}`;
     if (key === this._lastKey) return;
     this._lastKey = key;
-    this._lastSy = vp.sy;
-    this._lastSx = vp.sx;
-    // 镜头：位移 + 缩放（以焦点为中心，避免整屏平移造成的「推镜头」错觉）
-    const z = cam.zoom;
-    if (z === 1 || cam.fx == null) {
-      this.world.style.transform = `translate(${-vp.sx}px,${-vp.sy}px)`;
-      this.world.style.transformOrigin = "0 0";
-      this.port.style.transform = "";
-      return;
-    }
-    // 焦点缩放：先把焦点移到视口中心，再缩放
-    const cx = this.W / 2;
-    const cy = this.H / 2;
-    const dx = (cx - cam.fx) * (z - 1);
-    const dy = (cy - cam.fy) * (z - 1);
-    this.world.style.transformOrigin = "0 0";
-    this.world.style.transform = `translate(${-vp.sx + dx}px,${-vp.sy + dy}px) scale(${z.toFixed(4)})`;
+    this.applyCamera(0, -cam.sy, cam.zoom);
   }
 
   renderItem(it) {
@@ -444,12 +452,15 @@ export class View {
     try {
       const r = ch.span.getBoundingClientRect();
       if (!r || (!r.width && !r.height)) return null;
-      const vp = this.vp;
+      // 视口矩形 → 世界矩形（逆镜头变换）
+      const z = this._camZ == null ? 1 : this._camZ;
+      const tx = this._camTx == null ? 0 : this._camTx;
+      const ty = this._camTy == null ? 0 : this._camTy;
       return {
-        x: r.left - vp.ox + vp.sx,
-        y: r.top - vp.oy + vp.sy,
-        w: r.width,
-        h: r.height,
+        x: (r.left - tx) / z,
+        y: (r.top - ty) / z,
+        w: r.width / z,
+        h: r.height / z,
       };
     } catch {
       return null;
@@ -537,8 +548,9 @@ export class View {
         el._shape = "";
       }
       seen.add(c.id);
-      const X = c.sticky ? c.x : c.x - vp.sx + vp.ox;
-      const Y = c.sticky ? c.y : c.y - vp.sy + vp.oy;
+      const sc = c.sticky ? { x: c.x, y: c.y } : this.worldToView(c.x, c.y);
+      const X = sc.x;
+      const Y = sc.y;
       el.style.transform = `translate(${f1(X)}px,${f1(Y)}px)`;
       const svg = el.firstChild;
       if (el._shape !== c.shape) {
@@ -564,8 +576,9 @@ export class View {
     const vp = E.vp;
     const now = performance.now() / 1000;
     for (const c of E.cursors) {
-      const X = c.sticky ? c.x : c.x - vp.sx + vp.ox;
-      const Y = c.sticky ? c.y : c.y - vp.sy + vp.oy;
+      const sc = c.sticky ? { x: c.x, y: c.y } : this.worldToView(c.x, c.y);
+      const X = sc.x;
+      const Y = sc.y;
       let t = this.cursorTrails.get(c.id);
       if (!t) {
         t = { pts: [], color: c.color };
@@ -672,8 +685,8 @@ export class View {
     const vp = E.vp;
     const W = this.W;
     const H = this.H;
-    const X = (x, st) => f1(st ? x : x - vp.sx + vp.ox);
-    const Y = (y, st) => f1(st ? y : y - vp.sy + vp.oy);
+    const X = (x, st) => f1(st ? x : this.worldToView(x, 0).x);
+    const Y = (y, st) => f1(st ? y : this.worldToView(0, y).y);
     let s = "";
     let b = "";
     for (const g of E.guides) {
@@ -724,7 +737,10 @@ export class View {
         const cx = b.x + w / 2;
         const half = (w / 2) * this.progress;
         const col = it.rowTint || this.fallbackColor();
-        s += `<line x1="${f1(cx - half)}" x2="${f1(cx + half)}" y1="${f1(y - vp.sy)}" y2="${f1(y - vp.sy)}" stroke="${col}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>`;
+        const sp = this.worldToView(cx, y);
+        const z = this._camZ == null ? 1 : this._camZ;
+        const halfV = half * z;
+        s += `<line x1="${f1(sp.x - halfV)}" x2="${f1(sp.x + halfV)}" y1="${f1(sp.y)}" y2="${f1(sp.y)}" stroke="${col}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>`;
       }
     }
     if (s !== this._ovS) {
@@ -753,27 +769,35 @@ export class View {
     const step = 100;
     let u = "";
     let a = "";
-    const x0 = Math.floor((vp.sx - vp.ox) / step) * step;
-    for (let c = x0; c - vp.sx + vp.ox < W; c += step / 2) {
-      const x = f1(c - vp.sx + vp.ox);
+    // 标尺按镜头换算：先从视口两端反推可见世界范围
+    const z = this._camZ == null ? 1 : this._camZ;
+    const wL = this.viewToWorld(0, 0);
+    const wR = this.viewToWorld(W, 0);
+    const wT = this.viewToWorld(0, 0);
+    const wB = this.viewToWorld(0, H);
+    const x0 = Math.floor(wL.x / step) * step;
+    for (let c = x0; c <= wR.x; c += step / 2) {
+      const x = f1(z * c + (this._camTx || 0));
+      if (x < -2 || x > W + 2) continue;
       const major = c % step === 0;
       u += `<line x1="${x}" x2="${x}" y1="${major ? 13 : 16}" y2="${RULER}" stroke="#5E5E5E"/>`;
-      if (major) u += `<text x="${f1(x + 3)}" y="11" class="rtext">${c}</text>`;
+      if (major) u += `<text x="${f1(x + 3)}" y="11" class="rtext">${Math.round(c)}</text>`;
     }
-    const y0 = Math.floor((vp.sy - vp.oy) / step) * step;
-    for (let c = y0; c - vp.sy + vp.oy < H; c += step / 2) {
-      const y = f1(c - vp.sy + vp.oy);
+    const y0 = Math.floor(wT.y / step) * step;
+    for (let c = y0; c <= wB.y; c += step / 2) {
+      const y = f1(z * c + (this._camTy || 0));
+      if (y < -2 || y > H + 2) continue;
       const major = c % step === 0;
       a += `<line y1="${y}" y2="${y}" x1="${major ? 13 : 16}" x2="${RULER}" stroke="#5E5E5E"/>`;
-      if (major) a += `<text x="11" y="${f1(y - 3)}" class="rtext" transform="rotate(-90 11 ${f1(y - 3)})">${c}</text>`;
+      if (major) a += `<text x="11" y="${f1(y - 3)}" class="rtext" transform="rotate(-90 11 ${f1(y - 3)})">${Math.round(c)}</text>`;
     }
     for (const g of E.guides) {
       if (!g.dragging) continue;
       if (g.axis === "x") {
-        const x = f1(g.cur - vp.sx + vp.ox);
+        const x = f1(z * g.cur + (this._camTx || 0));
         u += `<line x1="${x}" x2="${x}" y1="0" y2="${RULER}" stroke="${RED}"/><text x="${f1(x + 4)}" y="11" class="rtext" fill="${RED}" style="fill:${RED}">${Math.round(g.cur)}</text>`;
       } else {
-        const y = f1(g.cur - vp.sy + vp.oy);
+        const y = f1(z * g.cur + (this._camTy || 0));
         a += `<line y1="${y}" y2="${y}" x1="0" x2="${RULER}" stroke="${RED}"/>`;
       }
     }
