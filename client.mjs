@@ -120,6 +120,7 @@ const songKeyOf = (song) => {
 const mountStage = (folium, container, ctx) => {
   // 读设置时净化：把历史遗留/非法值拉回默认（曾发布过 textColor="" 的版本，
   // 宿主会把它存进 storage，回读后仍是空串 → 颜色解析失败、画面全黑）
+  const disposers = [];
   const settingsOf = () => {
     const raw = { ...DEFAULTS, ...(ctx.getSettings() || {}) };
     if (!isHex(raw.textColor)) raw.textColor = DEFAULTS.textColor;
@@ -285,8 +286,14 @@ const mountStage = (folium, container, ctx) => {
     engine.addTask(made.task);
   };
 
+  // 歌词内容签名：宿主可能在挂载后才异步送来歌词（ctx.lines 挂载内不变的说法
+  // 并不总成立），onFrame 里比对签名，变了就重建世界。
+  let lyricSig = "";
+  const sigOf = (ls) => ls.map((l) => `${l.index}:${l.start.toFixed(2)}:${l.end.toFixed(2)}:${l.text.length}`).join("|");
+
   const rebuild = () => {
     linesNorm = normLines(ctx.lines);
+    lyricSig = sigOf(linesNorm);
     mountBlueprint();
     // 滚动对齐当前句
     scrollTarget = targetSyFor(ctx.lyricTime.get());
@@ -306,7 +313,7 @@ const mountStage = (folium, container, ctx) => {
   let scrollTarget = 0;
   const cam = { cx: 0, cy: 0, z: 1 };
   let camLastLine = -1;
-  let camLastTs = 0;
+  let lastCamTs = 0;
   let camBeat = 0;
   let camBeatVel = 0;
   let camPulse = 0;
@@ -365,6 +372,12 @@ const mountStage = (folium, container, ctx) => {
   let lastPaused = ctx.isPaused ? ctx.isPaused() : false;
   let lastFrameTime = -1;
 
+  if (!ctx.onFrame) {
+    // 宿主没提供 onFrame：退化为 setInterval 驱动（Lite/旧版本兼容）
+    console.warn("[swarm-lyrics] ctx.onFrame missing → fallback to setInterval");
+    const timer = setInterval(() => { try { frameTick(performance.now()); } catch (e) { console.warn("[swarm-lyrics] tick:", e); } }, 16);
+    disposers.push(() => clearInterval(timer));
+  }
   ctx.onFrame && ctx.onFrame((ts) => {
     if (disposed) return;
     // 单帧异常不能中断渲染链（cinerama playbook：paint 抛错会断开订阅）
@@ -375,13 +388,27 @@ const mountStage = (folium, container, ctx) => {
     const display = ctx.getDisplay ? ctx.getDisplay() : {};
     const showText = display.showText !== false;
     root.style.visibility = showText ? "visible" : "hidden";
-    if (!showText) return;
+    // 注意：不能在这里 return——隐藏原生字幕时引擎仍要推进（任务/光标/装饰），
+    // 只是整体不显示。旧代码直接 return 会让 onFrame 空转、光标静止在视口外。
+    if (!showText) {
+      engine.step(0.016);
+      return;
+    }
 
     const time = ctx.lyricTime.get();
     const paused = ctx.isPaused ? ctx.isPaused() : false;
     if (time !== lastFrameTime) {
       lastFrameTime = time;
       engine.songTime = time;
+
+      // 歌词后来才到（或换歌）→ 重建世界
+      const liveLines = ctx.lines;
+      if (liveLines && liveLines.length) {
+        const liveSig = sigOf(normLines(liveLines));
+        if (liveSig && liveSig !== lyricSig) {
+          rebuild();
+        }
+      }
 
       // 当前行中心（flock 目标，世界坐标）
       const lineIx = ctx.getLineIndex ? ctx.getLineIndex() : -1;
@@ -658,6 +685,7 @@ const mountStage = (folium, container, ctx) => {
 
   return () => {
     disposed = true;
+    for (const fn of disposers) { try { fn(); } catch { /* 忽略 */ } }
     clearTimeout(introTimer);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerdown", unlock);

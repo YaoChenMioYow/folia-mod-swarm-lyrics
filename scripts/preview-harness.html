@@ -68,7 +68,8 @@ let nowSec = 10.4;
 let lineIx = 2;
 
 // harness 调试口由模组内部提供（生产版无）；此处通过 window 桥
-const mod = await import("./client.mjs");
+// 带时间戳 import：否则浏览器会缓存旧模块，改了代码测不到（踩过一次）
+const mod = await import("./client.mjs?v=" + Date.now());
 const fakeFolium = {
   registries: {
     visualizers: {
