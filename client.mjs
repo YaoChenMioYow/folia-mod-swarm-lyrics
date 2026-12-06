@@ -12,7 +12,7 @@
 import { View } from "./swarm/view.mjs";
 import { Engine } from "./swarm/engine.mjs";
 import { Sound } from "./swarm/sound.mjs";
-import { buildBlueprint, normLines, buildPalette } from "./swarm/lyricsTasks.mjs";
+import { buildBlueprint, normLines, buildPalette, makeIdleDecorAt } from "./swarm/lyricsTasks.mjs";
 import { BLUE, clamp } from "./swarm/util.mjs";
 
 const DEFAULTS = {
@@ -219,6 +219,40 @@ const mountStage = (folium, container, ctx) => {
     view.mount(items);
     engine.setModel({ items, tasks, guides: bp.guides });
     engine.propagateGates();
+    // 装饰再生上下文（光标画完一个就在附近再造一个，别干等）
+    lastBpOpts = {
+      accent, fg, secondary, wordColors,
+      seed: songSeed(songKeyOf(ctx.song)),
+      decorStyle: settings.decorStyle,
+      decorLabels: settings.decorLabels !== false,
+      palette: buildPalette({ fg, accent, secondary, wordColors }),
+    };
+  };
+
+  let lastBpOpts = null;
+  let recycleSlot = 1000;
+  // 空闲装饰完成 → 在同一区域再造一个（上限：场景里最多 110 个装饰 item）
+  engine.onIdleDecorDone = (task) => {
+    if (!lastBpOpts || disposed || !blueprint) return;
+    const decorCount = blueprint.items.filter((x) => x.kind === "decor").length;
+    if (decorCount > 110) return;
+    // 位置：以刚完成的装饰为中心随机散开，落在视口上下各一屏内
+    const src = task.spec.it;
+    const vh = view.H;
+    const yMin = Math.max(40, view.vp.sy - vh * 0.3);
+    const yMax = Math.min(blueprint.docH - 60, view.vp.sy + vh * 1.25);
+    const pos = {
+      x: clamp(src.x + (Math.random() - 0.5) * view.W * 0.42, view.W * 0.03, view.W * 0.97),
+      y: clamp(src.y + (Math.random() - 0.5) * vh * 0.8, yMin, yMax),
+    };
+    const made = makeIdleDecorAt(recycleSlot++, pos, view.W, view.H, lastBpOpts);
+    if (!made) return;
+    // 避免压在歌词行上
+    const bands = blueprint.items.filter((x) => x.kind === "text");
+    if (bands.some((b) => pos.y > b.y - 20 && pos.y < b.y + b.h + 20)) return;
+    blueprint.items.push(made.item);
+    view.mount([made.item]);
+    engine.addTask(made.task);
   };
 
   const rebuild = () => {

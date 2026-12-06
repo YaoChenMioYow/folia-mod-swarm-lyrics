@@ -176,7 +176,15 @@ console.log("# available：frontier gate / 提前量 / idle 让位");
   engine.frontier = bp.lineTop.get(1) + 600;
   const a1 = engine.available();
   ok(a1.some((t) => t.spec.type === "char" && t.spec.it.lineIndex === 1), "提前 0.6s 放行下一行字任务");
-  ok(!a1.some((t) => t.spec.idle), "有字任务时空闲装饰一律让位");
+  // 软让位：光标充足（比待建字多）时，装饰也开工，不干等
+  for (const c of engine.cursors) { c.follow = false; c.leaving = false; c.task = null; }
+  const a1b = engine.available();
+  ok(a1b.some((t) => t.spec.idle), "光标充足时空闲装饰不被字任务完全阻塞");
+  // 光标全被字任务占满时，装饰让位
+  for (const c of engine.cursors) c.task = { spec: { type: "char" } };
+  const a1c = engine.available();
+  ok(!a1c.some((t) => t.spec.idle), "光标不够分时装饰让位");
+  for (const c of engine.cursors) c.task = null;
 
   engine.songTime = 0.01;
   engine.frontier = bp.docH; // 整曲都在 frontier 内，但无字到点（0.01 < 0-0.6 之外？行0 首字 0s）

@@ -417,7 +417,7 @@ export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
 }
 
 /** 把形态数据包成 world 层 item */
-function decorItem(d, o) {
+export function decorItem(d, o) {
   return {
     kind: "decor",
     layer: "world",
@@ -441,6 +441,50 @@ function decorItem(d, o) {
     v: 0,
     rv: -1,
   };
+}
+
+/**
+ * 单个空闲装饰的再生工厂（光标画完一个就再造一个，永远有活干）。
+ * @param slot 递增槽位（决定确定性随机）
+ * @param pos {x, y} 世界坐标（一般取刚完成那个的附近）
+ */
+export function makeIdleDecorAt(slot, pos, W, H, opts = {}) {
+  const pal = opts.palette && opts.palette.length ? opts.palette : [opts.accent || "#0D99FF"];
+  const styleName = opts.decorStyle && opts.decorStyle !== "random" ? opts.decorStyle : pickStyle(opts.seed);
+  const st = styleOf(styleName);
+  const labels = opts.decorLabels !== false;
+  const s = clamp(H * hr(opts.seed, slot, 704, 0.014, 0.034), 9, 32);
+  const kind = pickDecor(styleName, opts.seed, slot, 3);
+  const d = makeDecor(kind, {
+    s, seed: opts.seed, i: slot,
+    col: pickColor(pal, hash01(opts.seed, slot, 705)),
+    col2: pickColor(pal, hash01(opts.seed, slot, 706)),
+    mono: st.mono, labels, style: styleName,
+  });
+  if (!d) return null;
+  const it = decorItem(d, {
+    key: `idle-r${slot}`,
+    x: pos.x - d.w / 2,
+    y: pos.y - d.h / 2,
+    stroke: pickColor(pal, hash01(opts.seed, slot, 707)),
+    sw: st.sw * 0.86,
+    glow: st.glow * 0.7,
+    dash: st.dash,
+    fade: 0.5,
+  });
+  const task = {
+    id: `idle-r${slot}`,
+    y: Math.round(pos.y),
+    layer: "world",
+    unlockTime: 0,
+    dur: 0.8,
+    deps: [],
+    state: "wait",
+    doneAt: null,
+    spec: { type: "decor", it, idle: true, recycled: true },
+  };
+  it.task = task;
+  return { item: it, task };
 }
 
 /** 整曲风格（未指定时按 seed 抽一个）*/

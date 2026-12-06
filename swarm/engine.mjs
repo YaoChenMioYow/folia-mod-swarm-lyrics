@@ -51,6 +51,13 @@ export class Engine {
     }
   }
 
+  // 追加一个任务（装饰循环再生用）
+  addTask(task) {
+    this.tasks.push(task);
+    if (this.items && task.spec && task.spec.it) this.items.push(task.spec.it);
+    this.waitCount++;
+  }
+
   setModel(m) {
     this.items = m.items;
     this.tasks = m.tasks;
@@ -180,12 +187,20 @@ export class Engine {
       } else if (sp.type === "lineend") {
         // 依赖未完成时不放行（由 deps 判断）
       } else if (sp.idle) {
-        // 空闲装饰：有可建的字时一律让位（字任务优先）
-        if (this.tasks.some((q) => q.state === "wait" && q.spec && q.spec.type === "char" && (q.spec.singAt == null || this.songTime >= q.spec.singAt - 0.6) && q.gate <= this.frontier)) continue;
-        // 并发上限：按「光标实际持有」统计（task.state 可能因 seek 释放而滞留 active）
-        if (this.cursors.filter((c) => c.task && c.task.spec && c.task.spec.idle).length >= 4) continue;
-        // 只领视口附近的装饰（远处等滚过去）
-        if (t.y < this.viewTop - 200 || t.y > this.viewBot + 200) continue;
+        // 空闲装饰：只在「还有字等着、且没有富余光标」时才让位——
+        // 有富余光标的就去搭东西，别干等（用户要求）
+        const waitChars = this.tasks.filter(
+          (q) => q.state === "wait" && q.spec && q.spec.type === "char" && q.gate <= this.frontier && (q.spec.singAt == null || this.songTime >= q.spec.singAt - 0.6),
+        ).length;
+        const freeCursors = this.cursors.filter((c) => !c.task && !c.leaving && !c.follow).length;
+        // 富余光标（比待建字多）就去搭装饰；不够分时才让位给字
+        if (waitChars > 0 && freeCursors < waitChars + 1) continue;
+        // 并发上限：随光标数放大（最多一半光标同时在搭）
+        const idleCap = Math.max(6, Math.round(this.cursors.filter((c) => !c.leaving).length * 0.5));
+        if (this.cursors.filter((c) => c.task && c.task.spec && c.task.spec.idle).length >= idleCap) continue;
+        // 视口上下各放宽一屏：提前把外围搭好，滚过去就是现成的
+        const pad = this.vp.vh * 0.9;
+        if (t.y < this.viewTop - pad || t.y > this.viewBot + pad) continue;
       }
       let ok = true;
       for (const d of t.deps)
@@ -413,8 +428,15 @@ export class Engine {
     for (const t of this.tasks) {
       if (t.state !== "done" && t.layer === "world" && t.gate <= this.frontier && t.y >= this.viewTop - 120 && t.y <= this.viewBot + 120) visiblePending++;
     }
+    // 装饰也算工作量：视口内待搭的装饰让光标数上浮（用户要「别一直等着」）
+    const pendingLo = this.viewTop - this.vp.vh * 0.9;
+    const pendingHi = this.viewBot + this.vp.vh * 0.9;
+    let idlePending = 0;
+    for (const t of this.tasks) {
+      if (t.state === "wait" && t.spec && t.spec.idle && t.y >= pendingLo && t.y <= pendingHi) idlePending++;
+    }
     const want = clamp(
-      Math.round((MIN_AGENTS + Math.floor(visiblePending * 0.55) + Math.floor(this.vel / 40)) * this.density),
+      Math.round((MIN_AGENTS + Math.floor(visiblePending * 0.55) + Math.floor(idlePending * 0.18) + Math.floor(this.vel / 40)) * this.density),
       4,
       MAX_AGENTS,
     );
@@ -468,9 +490,14 @@ export class Engine {
       }
       if (c.gen.next(dt).done) {
         if (c.task) {
-          c.task.state = "done";
-          c.task.doneAt = this.time;
+          const finished = c.task;
+          finished.state = "done";
+          finished.doneAt = this.time;
           this.doneCount++;
+          // 空闲装饰完成 → 再生一个（装饰池无限，光标永远有活干）
+          if (finished.spec && finished.spec.idle && this.onIdleDecorDone) {
+            try { this.onIdleDecorDone(finished); } catch (e) { /* 钩子失败不影响主循环 */ }
+          }
           c.task = null;
           c.ov = null;
           if (c.sticky) {
