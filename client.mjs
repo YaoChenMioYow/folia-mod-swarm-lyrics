@@ -15,13 +15,16 @@ import { Sound } from "./swarm/sound.mjs";
 import { buildBlueprint, normLines, buildPalette, makeIdleDecorAt } from "./swarm/lyricsTasks.mjs";
 import { BLUE, clamp } from "./swarm/util.mjs";
 
-// 颜色默认留空 = 跟随当前主题；用户显式选色才覆盖
+// 颜色默认值必须是合法 #rrggbb（宿主 settings 校验硬要求，空串会拒载整个模组）。
+// 「跟随主题」改用另一个信号表达：设置值 === 默认值 且用户从未改过 → 跟主题。
+const DECOR_STYLE_OK = new Set(["random", "blueprint", "neon", "paper", "hud"]);
+const FOLLOW = "#010101"; // 哨兵值：任何等于它的设置都视为「跟随主题」（几乎不会有人主动选）
 const DEFAULTS = {
   sound: false,
   density: 1,
   speed: "1",
-  textColor: "",
-  accent: "",
+  textColor: FOLLOW,
+  accent: FOLLOW,
   decorStyle: "random",
   decorDensity: 1,
   decorLabels: true,
@@ -50,13 +53,13 @@ const SETTINGS = [
   {
     key: "textColor", type: "color", defaultValue: DEFAULTS.textColor,
     label: { "zh-CN": "歌词颜色", en: "Lyrics color" },
-    description: { "zh-CN": "默认跟随主题主色；选一个颜色才覆盖。", en: "Follows the theme primary color unless you pick one." },
+    description: { "zh-CN": "保持默认（近黑 #010101）即跟随主题主色；选其它颜色才覆盖。", en: "Keep the default black to follow the theme; pick another color to override." },
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
     key: "accent", type: "color", defaultValue: DEFAULTS.accent,
     label: { "zh-CN": "强调色", en: "Accent" },
-    description: { "zh-CN": "默认跟随主题强调色；选一个颜色才覆盖。", en: "Follows the theme accent unless you pick one." },
+    description: { "zh-CN": "保持默认（近黑 #010101）即跟随主题强调色；选其它颜色才覆盖。", en: "Keep the default black to follow the theme accent; pick another color to override." },
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
@@ -115,7 +118,21 @@ const songKeyOf = (song) => {
 };
 
 const mountStage = (folium, container, ctx) => {
-  const settingsOf = () => ({ ...DEFAULTS, ...(ctx.getSettings() || {}) });
+  // 读设置时净化：把历史遗留/非法值拉回默认（曾发布过 textColor="" 的版本，
+  // 宿主会把它存进 storage，回读后仍是空串 → 颜色解析失败、画面全黑）
+  const settingsOf = () => {
+    const raw = { ...DEFAULTS, ...(ctx.getSettings() || {}) };
+    if (!isHex(raw.textColor)) raw.textColor = DEFAULTS.textColor;
+    if (!isHex(raw.accent)) raw.accent = DEFAULTS.accent;
+    const n = Number(raw.decorDensity);
+    raw.decorDensity = Number.isFinite(n) ? clamp(n, 0, 2) : DEFAULTS.decorDensity;
+    const d = Number(raw.density);
+    raw.density = Number.isFinite(d) ? clamp(d, 0.4, 1.5) : DEFAULTS.density;
+    const sp = Number(raw.speed);
+    raw.speed = Number.isFinite(sp) && sp > 0 ? String(sp) : DEFAULTS.speed;
+    if (!DECOR_STYLE_OK.has(String(raw.decorStyle))) raw.decorStyle = DEFAULTS.decorStyle;
+    return raw;
+  };
   let settings = settingsOf();
 
   const W0 = Math.max(320, container.clientWidth || window.innerWidth);
@@ -162,8 +179,8 @@ const mountStage = (folium, container, ctx) => {
       if (folium.theme && folium.theme.resolveFontWeight) fontWeight = Math.max(500, folium.theme.resolveFontWeight(t, 700));
     } catch { /* 宿主无该 API 时用兜底 */ }
     return {
-      accent: isHex(settings.accent) ? settings.accent : (t.accentColor || t.primaryColor || BLUE),
-      fg: isHex(settings.textColor) ? settings.textColor : (t.primaryColor || "#f4f4f5"),
+      accent: isHex(settings.accent) && settings.accent !== FOLLOW ? settings.accent : (t.accentColor || t.primaryColor || BLUE),
+      fg: isHex(settings.textColor) && settings.textColor !== FOLLOW ? settings.textColor : (t.primaryColor || "#f4f4f5"),
       secondary: t.secondaryColor || "#a1a1aa",
       wordColors: Array.isArray(t.wordColors) ? t.wordColors : null,
       fontStack,

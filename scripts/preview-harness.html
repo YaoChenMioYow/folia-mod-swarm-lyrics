@@ -36,6 +36,8 @@ const LINES = [
 ];
 
 const STATIC = new URLSearchParams(location.search).has("static");
+// ?polluted=1 模拟历史遗留的非法设置（曾发布过 textColor="" 的版本）
+const POLLUTED = new URLSearchParams(location.search).has("polluted");
 const ctx = {
   song: { title: "Swarm", artist: "Folia", source: "kugou", id: "demo" },
   lines: LINES,
@@ -48,7 +50,9 @@ const ctx = {
     accentColor: "#ff8a3d",
     wordColors: ["#ff8a3d", "#ffc857", "#ff5d3b", "#ffe9a8"],
   }),
-  getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "", decorStyle: "random", decorDensity: 1.4, decorLabels: true }),
+  getSettings: () => POLLUTED
+    ? { textColor: "", accent: "", decorStyle: "bogus", decorDensity: "x", density: null, speed: "abc" }
+    : { sound: false, density: 1, speed: "2", textColor: "#010101", accent: "#010101", decorStyle: "random", decorDensity: 1.4, decorLabels: true },
   getDisplay: () => ({ showText: true }),
   staticMode: STATIC,
   staticLineIndex: STATIC ? 2 : null,
