@@ -154,6 +154,12 @@ export class View {
     this.sparks = [];
     this.sparkSvg = null;
     this.cursorEls = new Map();
+    // 相机初值：视口左上角对齐世界原点（z=1），避免 engine 构造时
+    // fromViewport() 读到 undefined 变换、把光标算到视口外
+    this._camTx = 0;
+    this._camTy = 0;
+    this._camZ = 1;
+    this._camKey = null;
     this._ovS = "";
     this._ovB = "";
     this._rulersOn = false;
@@ -193,8 +199,18 @@ export class View {
   }
 
   // 单屏歌词舞台 + 滚动世界：vp 的 sx/sy 由 client 随播放进度写入
+  // 视口语义（供 engine 的 viewTop/viewBot/taskY 等使用）：
+  // 必须从相机反算——sy 是「视口顶部对应的世界 y」，sy = -camTy/z。
   get vp() {
-    return { sx: this._sx || 0, sy: this._sy || 0, ox: 0, oy: 0, vw: this.W, vh: this.H };
+    const z = this._camZ == null ? 1 : this._camZ;
+    return {
+      sx: -(this._camTx || 0) / z,
+      sy: -(this._camTy || 0) / z,
+      ox: 0,
+      oy: 0,
+      vw: this.W / z,
+      vh: this.H / z,
+    };
   }
 
   setScroll(sx, sy) {

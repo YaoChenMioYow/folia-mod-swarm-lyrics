@@ -92,6 +92,10 @@ export class Engine {
     return this.vp.sy + this.vp.vh;
   }
   fromViewport(x, y) {
+    // 视口 → 世界：走 view 的逆镜头变换（含 zoom + 位移），
+    // 不能用旧的 vp.sx/sy（它不含缩放，会让光标和文字错位）
+    const v = this.view;
+    if (v && v.viewToWorld) return v.viewToWorld(x, y);
     const vp = this.vp;
     return { x: x - vp.ox + vp.sx, y: y - vp.oy + vp.sy };
   }
@@ -101,8 +105,11 @@ export class Engine {
 
   // 光标/item 的屏幕位置（音效声像用）
   scr(c) {
+    if (c.sticky) return { x: c.x, y: c.y };
+    const v = this.view;
+    if (v && v.worldToView) return v.worldToView(c.x, c.y);
     const vp = this.vp;
-    return c.sticky ? { x: c.x, y: c.y } : { x: c.x - vp.sx + vp.ox, y: c.y - vp.sy + vp.oy };
+    return { x: c.x - vp.sx + vp.ox, y: c.y - vp.sy + vp.oy };
   }
 
   sfxPlace(kind, it, b) {
