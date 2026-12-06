@@ -202,6 +202,29 @@ export class View {
     this._sy = sy;
   }
 
+  /**
+   * 镜头：滚动 + 缩放 + 焦点。
+   * @param sy 世界纵向滚动
+   * @param zoom 缩放倍率（当前句 1.06~1.14，其他 1.0）
+   * @param focusX/focusY 缩放中心（视口坐标）
+   */
+  setCamera(sy, zoom = 1, focusX = null, focusY = null, sx = 0) {
+    this._sy = sy;
+    this._sx = sx || 0;
+    this._zoom = zoom;
+    this._fx = focusX;
+    this._fy = focusY;
+  }
+
+  get camera() {
+    return {
+      sy: this._sy || 0,
+      zoom: this._zoom == null ? 1 : this._zoom,
+      fx: this._fx,
+      fy: this._fy,
+    };
+  }
+
   measure(W, H) {
     this.W = W;
     this.H = H;
@@ -232,10 +255,27 @@ export class View {
 
   syncWorld() {
     const vp = this.vp;
-    if (vp.sy === this._lastSy && vp.sx === this._lastSx) return;
+    const cam = this.camera;
+    const key = `${vp.sy}|${vp.sx}|${cam.zoom}|${cam.fx}|${cam.fy}`;
+    if (key === this._lastKey) return;
+    this._lastKey = key;
     this._lastSy = vp.sy;
     this._lastSx = vp.sx;
-    this.world.style.transform = `translate(${-vp.sx}px,${-vp.sy}px)`;
+    // 镜头：位移 + 缩放（以焦点为中心，避免整屏平移造成的「推镜头」错觉）
+    const z = cam.zoom;
+    if (z === 1 || cam.fx == null) {
+      this.world.style.transform = `translate(${-vp.sx}px,${-vp.sy}px)`;
+      this.world.style.transformOrigin = "0 0";
+      this.port.style.transform = "";
+      return;
+    }
+    // 焦点缩放：先把焦点移到视口中心，再缩放
+    const cx = this.W / 2;
+    const cy = this.H / 2;
+    const dx = (cx - cam.fx) * (z - 1);
+    const dy = (cy - cam.fy) * (z - 1);
+    this.world.style.transformOrigin = "0 0";
+    this.world.style.transform = `translate(${-vp.sx + dx}px,${-vp.sy + dy}px) scale(${z.toFixed(4)})`;
   }
 
   renderItem(it) {
@@ -354,11 +394,36 @@ export class View {
       const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : it.align === "right" ? it.tb.w : 0);
       n.style.transformOrigin = `${ox}px ${it.tb.y - it.y}px`;
     }
-    // 透明度 = 已唱淡出 × 当前句聚焦（非当前句压暗）
+    // 景深层：按与当前句的纵向距离做「近实远虚」——模糊 + 缩放 + 降饱和。
+    // 这是官方样式的景深感来源（不只靠 opacity 压暗）。
+    const depth = it.depth == null ? 1 : it.depth;
     const op = it.fade * (it.focus == null ? 1 : it.focus);
     if (op !== it._fade) {
       it._fade = op;
       n.style.opacity = String(op);
+    }
+    // 滤镜 = 景深（模糊/亮度）+ 当前句呼吸辉光
+    const breath = it.breath == null ? 0 : it.breath;
+    const fkey = `${depth.toFixed(3)}|${breath.toFixed(3)}|${it.halo ? Math.round(it.halo * 20) : 0}`;
+    if (fkey !== it._fkey) {
+      it._fkey = fkey;
+      const parts = [];
+      if (depth < 0.999) {
+        parts.push(`blur(${((1 - depth) * 2.2).toFixed(2)}px)`);
+        parts.push(`brightness(${(0.72 + depth * 0.28).toFixed(3)})`);
+      }
+      // 呼吸辉光：当前句随呼吸/节拍脉动（cinerama 的 glow 思路，用 filter 不裁字）
+      if (breath > 0.01) {
+        const col = it.rowTint || this.fallbackColor();
+        const r = (6 + breath * 26).toFixed(1);
+        parts.push(`drop-shadow(0 0 ${r}px ${col})`);
+        if (breath > 0.55) parts.push(`drop-shadow(0 0 ${(breath * 8).toFixed(1)}px ${col})`);
+      }
+      if (it.halo > 0.01) {
+        const col = it.haloColor || this.fallbackColor();
+        parts.push(`drop-shadow(0 0 ${(it.halo * 22).toFixed(1)}px ${col})`);
+      }
+      n.style.filter = parts.length ? parts.join(" ") : "";
     }
     // 行级色晕（lineEnd 脉冲）：柔和外发光
     if (it.halo !== it._halo) {

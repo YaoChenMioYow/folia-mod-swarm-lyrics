@@ -7,7 +7,7 @@ export const STYLE = `
 *{box-sizing:border-box}
 .stage{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .port{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
-.world{position:absolute;left:0;top:0;will-change:transform}
+.world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 .layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
 .it{position:absolute;left:0;top:0;transform-origin:0 0}
 .it.l svg{position:absolute;left:0;top:0;overflow:visible}

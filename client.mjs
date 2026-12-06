@@ -273,13 +273,21 @@ const mountStage = (folium, container, ctx) => {
     mountBlueprint();
     // 滚动对齐当前句
     scrollTarget = targetSyFor(ctx.lyricTime.get());
-    view.setScroll(0, scrollTarget);
+    camSy = scrollTarget;
+    camZoom = 1;
+    camLastLine = ctx.getLineIndex ? ctx.getLineIndex() : -1;
+    view.setCamera(camSy, camZoom);
     engine.frontier = scrollTarget + view.H;
     engine.seekTo(ctx.lyricTime.get(), scrollTarget);
   };
 
   // ---- 滚动跟随：目标 sy 让当前行保持在视口上 1/3；平滑逼近 ----
   let scrollTarget = 0;
+  // 镜头状态
+  let camSy = 0;
+  let camZoom = 1;
+  let camLastLine = -1;
+  let camSxCur = 0;
   const targetSyFor = (time) => {
     if (!blueprint) return 0;
     // 找当前句
@@ -376,13 +384,81 @@ const mountStage = (folium, container, ctx) => {
       view.focusLine(engine, li, prog);
     }
 
-    // 视图平滑逼近滚动目标（每帧一步，与 tempo 无关的真实时间）
-    const sy = view.vp.sy;
-    const k = 1 - Math.exp(-0.055 * 16.7); // ~每帧 8% 逼近
-    const next = sy + (scrollTarget - sy) * Math.min(1, k * 2.2);
-    view.setScroll(0, Math.abs(scrollTarget - sy) < 0.5 ? scrollTarget : next);
+    // ---- 运镜（camera）----
+    // 1) 纵向：带缓动 + overshoot 的推进（不是线性跟）
+    //    阻尼用帧率无关的 1-exp(-dt/tau)，tau≈0.22s
+    camSy += (scrollTarget - camSy) * (1 - Math.exp(-0.016 / 0.22));
+    if (Math.abs(scrollTarget - camSy) < 0.4) camSy = scrollTarget;
+
+    // 2) 缩放：当前句放大（聚焦），句切换时轻微 overshoot 再回落
+    const lineIxNow = ctx.getLineIndex ? ctx.getLineIndex() : -1;
+    const curLine = linesNorm.find((l) => l.index === lineIxNow) || null;
+    let zoomTarget = 1;
+    let fx = null;
+    let fy = null;
+    if (curLine && blueprint) {
+      const it = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === lineIxNow);
+      if (it) {
+        // 正在构建时放大更明显，建成后回落（呼吸感）
+        const buildP = it.chars.length
+          ? it.chars.filter((c) => c.build >= 1).length / Math.max(1, it.chars.length)
+          : 1;
+        const breathe = Math.sin(time * 1.6) * 0.008;
+        zoomTarget = 1 + 0.055 * (1 - buildP) + 0.02 * buildP + breathe;
+        // 焦点 = 当前行文字中心（世界坐标 → 视口坐标）
+        fx = it.tb.x + it.tb.w / 2;
+        fy = it.tb.y + it.tb.h / 2 - camSy + 0; // 纵向已在 world transform 里，这里给相对值
+        fy = it.tb.y + it.tb.h / 2;
+      }
+    }
+    // 句切换时 zoom 有一次过冲（1.14 → 回落目标），增强「镜头切换」感
+    if (lineIxNow !== camLastLine) {
+      camLastLine = lineIxNow;
+      camZoom = Math.max(camZoom, zoomTarget + 0.055);
+    }
+    camZoom += (zoomTarget - camZoom) * (1 - Math.exp(-0.016 / 0.16));
+    // 3) 横向：让当前行文字中心靠向视口中心（八档排版下每行 x 不同，镜头横移追）
+    let camSx = 0;
+    if (curLine && blueprint) {
+      const it = blueprint.items.find((x) => x.kind === "text" && x.lineIndex === curLine.index);
+      if (it) {
+        const rowCenterX = it.tb.x + it.tb.w / 2;
+        // 目标：把 rowCenterX 移到视口 52% 处（不完全居中，留呼吸空间）
+        const want = rowCenterX - view.W * 0.52;
+        // 只在此行的可滚动余量内横移（世界比视口宽时才有意义）
+        const maxSx = Math.max(0, blueprint.docW - view.W);
+        if (maxSx > 8) camSx = clamp(want, 0, maxSx);
+      }
+    }
+    camSxCur += (camSx - camSxCur) * (1 - Math.exp(-0.016 / 0.28));
+    view.setCamera(camSy, camZoom, fx, fy == null ? null : fy - camSy, camSxCur);
 
     engine.step(0.016);
+
+    // 景深：按与当前句的纵向距离分配 depth（近 1 / 远 0.35）
+    if (blueprint && curLine) {
+      const curTop = blueprint.lineTop.get(curLine.index);
+      const H = view.H;
+      for (const it of blueprint.items) {
+        if (it.kind !== "text") continue;
+        const d = Math.abs(it.y - (curTop == null ? it.y : curTop));
+        const t = clamp((d - H * 0.55) / (H * 0.9), 0, 1);
+        const target = 1 - t * 0.65;
+        if (it.depth == null) it.depth = target;
+        else if (Math.abs(it.depth - target) > 0.004) {
+          it.depth += (target - it.depth) * 0.08;
+          it.v++;
+        }
+        // 呼吸辉光：只有当前句有，强度 = 构建中脉动 + 时间正弦
+        const isCur = it.lineIndex === curLine.index;
+        const bt = isCur ? 0.42 + Math.sin(time * 2.4) * 0.18 + (it.done ? 0.1 : 0.22) : 0;
+        if (it.breath == null) it.breath = bt;
+        else if (Math.abs(it.breath - bt) > 0.004) {
+          it.breath += (bt - it.breath) * 0.16;
+          it.v++;
+        }
+      }
+    }
 
     // 唱过的旧行淡出（世界坐标行，按行结束时间）
     if (blueprint)
