@@ -35,6 +35,7 @@ const LINES = [
     words: [{text:"直到",startTime:29.4,endTime:30.3},{text:"整首歌",startTime:30.3,endTime:31.4},{text:"被点亮",startTime:31.4,endTime:33.4}] },
 ];
 
+const STATIC = new URLSearchParams(location.search).has("static");
 const ctx = {
   song: { title: "Swarm", artist: "Folia", source: "kugou", id: "demo" },
   lines: LINES,
@@ -49,6 +50,8 @@ const ctx = {
   }),
   getSettings: () => ({ sound: false, density: 1, speed: 2, textColor: "", accent: "", decorStyle: "random", decorDensity: 1.4, decorLabels: true }),
   getDisplay: () => ({ showText: true }),
+  staticMode: STATIC,
+  staticLineIndex: STATIC ? 2 : null,
   onFrame: (fn) => { frameFns.push(fn); },
   onLyricTime: () => {},
   onResize: () => {},

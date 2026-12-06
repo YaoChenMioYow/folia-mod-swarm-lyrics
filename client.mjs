@@ -556,9 +556,32 @@ const mountStage = (folium, container, ctx) => {
     rebuild();
     engine.songTime = time;
     const sy = scrollTarget;
-    view.setScroll(0, sy);
+    // 必须走 applyCamera：worldToView() 读的是 _camTx/_camTy，
+    // 只写 _sy 会让所有覆盖层坐标归零、画面空白（此前 setScroll 的坑）
+    view.applyCamera(0, -sy, 1);
     engine.frontier = sy + view.H;
     engine.seekTo(time + 10, sy);
+    // 静态预览：seekTo 只标记字 build，行的 vis/done 要显式补
+    if (blueprint) {
+      for (const it of blueprint.items) {
+        it.vis = true;
+        if (it.kind === "text") {
+          it.done = true;
+          it.fade = 1;
+          it.focus = 1;
+          it.depth = 1;
+          it.reveal = 1;
+          it.breath = 0;
+        } else if (it.kind === "decor" || it.kind === "line") {
+          // 静态预览里装饰要完整显示（否则只剩零星碎片）
+          it.placed = it.parts ? it.parts.length : (it.pts || []).length;
+          it.grow = 1;
+          it.done = true;
+          it.fade = it.fade == null ? 0.72 : Math.max(0.55, it.fade);
+        }
+        it.v++;
+      }
+    }
     engine.flocking = true;
     engine.currentLineCenter = null;
     for (let i = 0; i < 14; i++) {
@@ -593,6 +616,28 @@ const mountStage = (folium, container, ctx) => {
   // 启动
   rebuild();
   engine.seekTo(ctx.lyricTime.get(), scrollTarget);
+  // 立刻同步渲染首帧：不依赖 onFrame（宿主窗口被遮挡/最小化时 rAF 会暂停，
+  // 到时画面会一直是空的；先画一帧至少保证「点开就有内容」）
+  try {
+    if (blueprint) {
+      for (const it of blueprint.items) {
+        if (it.kind === "text" && it.chars) {
+          // 首帧至少让已唱过的行完整可见（未唱的留给逐字构建动画）
+          const built = it.chars.filter((c) => c.build >= 1).length;
+          if (built > 0) it.vis = true;
+          it.v++;
+        } else if (it.kind === "decor" || it.kind === "line") {
+          it.vis = true;
+          it.placed = it.parts ? it.parts.length : (it.pts || []).length;
+          it.grow = 1;
+          it.v++;
+        } else it.v++;
+      }
+    }
+    view.render(engine, 0.016);
+  } catch (err) {
+    console.warn("[swarm-lyrics] first frame:", err);
+  }
 
   return () => {
     disposed = true;
