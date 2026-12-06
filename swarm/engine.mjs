@@ -423,35 +423,17 @@ export class Engine {
         this.cursors.filter((c) => c.follow),
       );
 
-    // 鼠标交互：空闲（无任务、非离场）光标实时被鼠标吸引/回避——
-    // 不占用它们的 idle 生成器，只做一次轻量速度修正，避免与 moveTo 抢坐标
-    if (this.mouse && this.started && this.mouseFollow !== false) {
-      const m = this.fromViewport(this.mouse.x, this.mouse.y);
-      const R0 = 54;
-      let idleCursors = 0;
-      for (const c of this.cursors) {
-        if (c.task || c.leaving || c.follow) continue;
-        idleCursors++;
-        const vx = c.x - m.x;
-        const vy = c.y - m.y;
-        const d = Math.hypot(vx, vy) || 0.01;
-        if (d < R0) {
-          // 太近：推开（与 flock 的鼠标回避同款）
-          const nx = vx / d;
-          const ny = vy / d;
-          c.x = m.x + nx * R0;
-          c.y = m.y + ny * R0;
-          c.vx = nx * 320;
-          c.vy = ny * 320;
-          c.shape = "arrow";
-        } else if (d < R0 * 5) {
-          // 附近：轻微朝向鼠标漂（引力随距离衰减），保持环绕感
-          const pull = (1 - d / (R0 * 5)) * 42;
-          c.x += (vx / d) * -pull * dt;
-          c.y += (vy / d) * -pull * dt;
-        }
+    // 鼠标交互：空闲光标交给 follow() 做连续环绕（原版 boids 轨道 + 回避）。
+    // follow 是「力 → 速度 → 坐标」的逐帧积分，天然连贯；且目标点每帧重算，
+    // 不会像 moveTo 那样追静态点再停顿。
+    if (this.mouse && this.started && this.mouseFollow !== false && !this.flocking) {
+      const idleList = this.cursors.filter((c) => !c.task && !c.leaving && !c.follow);
+      if (idleList.length) {
+        // 只保留朝向鼠标的环绕，不做邻居速度对齐（避免空闲体互相拖拽抖动）；
+        // scale 0.52 → 轨道半径 ~70px，贴近原版「围在鼠标周围」
+        this.follow(dt, idleList, undefined, 0.52, true);
       }
-      this._mouseNear = idleCursors;
+      this._mouseNear = idleList.length;
     } else {
       this._mouseNear = 0;
     }
@@ -578,7 +560,7 @@ export class Engine {
   }
 
   // Boids-ish orbit around a target, ported from the original.
-  follow(dt, list, target, scale = 1) {
+  follow(dt, list, target, scale = 1, solo = false) {
     const m = this.mouse ? this.fromViewport(this.mouse.x, this.mouse.y) : null;
     const o = target || this.flockTarget();
     const time = this.time;
@@ -610,16 +592,17 @@ export class Engine {
       let ax = 0;
       let ay = 0;
       let wsum = 0;
-      for (let j = 0; j < list.length; j++) {
-        if (j === i) continue;
-        const q = list[j];
-        const d = Math.hypot(q.x - c.x, q.y - c.y);
-        if (d > 90) continue;
-        const w = 1 - d / 90;
-        ax += q.vx * w;
-        ay += q.vy * w;
-        wsum += w;
-      }
+      if (!solo)
+        for (let j = 0; j < list.length; j++) {
+          if (j === i) continue;
+          const q = list[j];
+          const d = Math.hypot(q.x - c.x, q.y - c.y);
+          if (d > 90) continue;
+          const w = 1 - d / 90;
+          ax += q.vx * w;
+          ay += q.vy * w;
+          wsum += w;
+        }
       let [fx, fy] = want[i];
       if (wsum > 0) {
         fx = fx * 0.7 + (ax / wsum) * 0.3;
@@ -738,15 +721,12 @@ export class Engine {
 
   *idle(c) {
     for (;;) {
-      // 鼠标在场：空闲光标围着鼠标转（原版 Swarm 的招牌交互），保持回避半径不被压住
-      if (this.mouse && this.mouseFollow !== false) {
-        const m = this.fromViewport(this.mouse.x, this.mouse.y);
-        const R = 70 + c.orbit * 0.75;
-        const a = c.orbit + this.time * (0.35 + c.spin * 0.12);
-        const p = { x: m.x + Math.cos(a) * R, y: m.y + Math.sin(a) * R * 0.72 };
-        yield* this.moveTo(c, p, { speed: 0.55, bend: 0 });
-        let w = rand(0.08, 0.22);
-        while (w > 0) w -= yield;
+      // 鼠标在场：轨道运动完全交给 step() 里的连续力场（follow）驱动。
+      // 这里只让帧、绝不写坐标——否则 moveTo 的绝对赋值会和力场打架，
+      // 表现为「动一下停一下」的卡顿。
+      if (this.mouse && this.mouseFollow !== false && !this.flocking) {
+        if (c.shape !== "arrow") c.shape = "arrow";
+        yield 0.016;
         continue;
       }
       const vp = this.vp;
