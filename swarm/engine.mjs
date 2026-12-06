@@ -139,7 +139,8 @@ export class Engine {
         h = Math.min(it.tb.h, Math.max(it.lh, Math.ceil((it.shown / it.total) * lines) * it.lh));
       }
       const s = it.scale;
-      const ax = it.align === "center" ? it.tb.w * (1 - s) / 2 : 0;
+      // 缩放时的水平锚点补偿：居中补一半，右对齐补全部，左对齐不补
+      const ax = it.align === "center" ? it.tb.w * (1 - s) / 2 : it.align === "right" ? it.tb.w * (1 - s) : 0;
       return { x: it.tb.x + it.dx + ax, y: it.tb.y + it.dy, w: it.tb.w * s, h: h * s };
     }
     if (it.kind === "line" || it.kind === "decor") {

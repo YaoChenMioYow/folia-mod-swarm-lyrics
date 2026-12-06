@@ -146,6 +146,31 @@ export function buildCharTimes(l) {
  * @param opts {accent, fg, firstLineTime}
  * @returns {items, tasks, guides, docW, docH, lineTop:Map(lineIndex→y)}
  */
+/**
+ * 排版档位（学 cinerama cineramaLayout.mjs 的六档落点表）。
+ * 每行按 seed 抽一档、相邻不重复，让整首歌词的落点/对齐/字号都有节奏地变化，
+ * 而不是所有行都居中同一位置（那看着像复制粘贴）。
+ *   align: 行内文字对齐；anchor: 行块在画布上的水平锚点（0=左 0.5=中 1=右）
+ *   pad:   行块允许占用的横向比例；fsMul: 字号倍率；tracking: 字距加成（em）
+ */
+const LAYOUTS = [
+  { kind: "center",        anchor: 0.5,  align: "center", pad: 0.72, fsMul: 1.0,  tracking: 0.0 },
+  { kind: "upper-left",    anchor: 0.30, align: "left",   pad: 0.56, fsMul: 0.86, tracking: 0.02 },
+  { kind: "lower-right",   anchor: 0.72, align: "right",  pad: 0.56, fsMul: 0.92, tracking: 0.03 },
+  { kind: "left-band",     anchor: 0.24, align: "left",   pad: 0.46, fsMul: 0.78, tracking: 0.01 },
+  { kind: "right-band",    anchor: 0.78, align: "right",  pad: 0.46, fsMul: 0.78, tracking: 0.01 },
+  { kind: "wide",          anchor: 0.5,  align: "center", pad: 0.86, fsMul: 1.12, tracking: 0.06 },
+  { kind: "hero-left",     anchor: 0.34, align: "left",   pad: 0.62, fsMul: 1.28, tracking: 0.05 },
+  { kind: "narrow-column", anchor: 0.62, align: "left",   pad: 0.34, fsMul: 0.82, tracking: 0.04 },
+];
+
+/** 按 seed 抽排版档，且不与上一行同档（相邻不重复，cinerama 同款规则）*/
+function pickLayout(seed, lineIndex, prevKind) {
+  const pool = prevKind ? LAYOUTS.filter((l) => l.kind !== prevKind) : LAYOUTS;
+  const k = hi(seed, lineIndex, 910, 0, pool.length - 1);
+  return pool[k] || LAYOUTS[0];
+}
+
 export function buildBlueprint(lines, W, H, opts = {}) {
   const items = [];
   const tasks = [];
@@ -165,13 +190,21 @@ export function buildBlueprint(lines, W, H, opts = {}) {
   const first = lines[0];
 
   let y = Math.round(H * 0.34); // 首行从视口下 1/3 处开始（进入视野即被构建）
+  let prevLayout = null;
   for (const l of lines) {
     const isHead = l === first && l.text.length <= 16;
-    const fs = isHead ? titleFs : baseFs * (0.9 + Math.min(0.22, l.text.length / 60) * 0.3);
+    // 排版档：每行不同落点/对齐/宽度/字号节奏（首行与标题行恒为居中大标题）
+    const lay = isHead ? LAYOUTS[0] : pickLayout(opts.seed || 1, l.index, prevLayout && prevLayout.kind);
+    prevLayout = lay;
+    const rowMaxW = Math.round(W * lay.pad);
+    const fs = (isHead ? titleFs : baseFs * (0.9 + Math.min(0.22, l.text.length / 60) * 0.3)) * lay.fsMul;
     const lh = Math.round(fs * 1.38);
-    const offX = rand(-0.02, 0.02) * W;
-    const cx = Math.round(W / 2 + offX - (isHead ? 0 : rand(-10, 10)));
-    const wrap = Math.max(1, Math.ceil(l.text.length * fs * 1.04 / maxW));
+    // 行块左边界：按 anchor 定位，再夹进画布
+    const anchorX = Math.round(W * lay.anchor);
+    const offX = rand(-0.012, 0.012) * W;
+    const rowLeft = Math.round(clamp(anchorX - rowMaxW * lay.anchor + offX, W * 0.03, W * 0.97 - rowMaxW));
+    const cx = rowLeft + rowMaxW / 2;
+    const wrap = Math.max(1, Math.ceil(l.text.length * fs * 1.04 / rowMaxW));
     const h = wrap * lh;
 
     // 词级时间戳 → 字符区间（每字一个时间窗）
@@ -179,7 +212,8 @@ export function buildBlueprint(lines, W, H, opts = {}) {
 
     // 每个可见字一个 <span>：既能独立测量矩形，也能独立构建（clip 逐字）
     const full = document.createElement("div");
-    full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${(fs * 0.035).toFixed(2)}px;color:${opts.fg};text-shadow:${textShadow};`;
+    const tracking = fs * (0.035 + lay.tracking);
+    full.style.cssText = `font-family:${fontStack};font-weight:${isHead ? Math.min(800, fontWeight + 200) : fontWeight};font-size:${fs}px;line-height:${lh}px;letter-spacing:${tracking.toFixed(2)}px;color:${opts.fg};text-shadow:${textShadow};text-align:${lay.align};`;
     // 逐字着色：沿行在主题色板上渐变，行间再做整体色相偏移（每行都不同）
     const palette = opts.palette || buildPalette(opts);
     const rowShift = (l.index * 0.27) % 1;
@@ -217,17 +251,20 @@ export function buildBlueprint(lines, W, H, opts = {}) {
       layer: "world",
       key: l.index,
       lineIndex: l.index,
-      x: cx - maxW / 2,
+      x: rowLeft,
       y: Math.round(y),
-      w: maxW,
+      w: rowMaxW,
       h,
       dx: 0,
       dy: 0,
       scale: 1,
-      align: "center",
+      align: lay.align,
+      layoutKind: lay.kind,
+      rowMaxW,
+      estTextW: Math.min(rowMaxW, l.text.length * fs * 1.04),
       fs,
       lh,
-      tb: { x: cx - maxW / 2, y: Math.round(y), w: maxW, h },
+      tb: { x: rowLeft, y: Math.round(y), w: rowMaxW, h },
       vis: false,
       done: false,
       styled: false,
@@ -285,9 +322,17 @@ export function buildBlueprint(lines, W, H, opts = {}) {
     y += h + Math.round(lh * ROW_GAP + rand(0, SPACING_VARIANCE));
   }
 
-  // 参考线：≥3 行中心 x 接近（±26px）时拉一条竖线（段内）
+  // 参考线：≥3 行「实际文字内容」的 x 接近（±26px）时拉一条竖线。
+  // 注意：多排版档位后行块左边界各不相同，必须按内容真实位置算，
+  // 不能再用行块中心（tb.x + w/2），否则参考线永远对不上。
+  const contentCenter = (it) => {
+    const textW = Math.min(it.rowMaxW || it.tb.w, it.estTextW || it.tb.w);
+    if (it.align === "right") return it.tb.x + it.tb.w - textW / 2;
+    if (it.align === "left") return it.tb.x + textW / 2;
+    return it.tb.x + it.tb.w / 2;
+  };
   if (lines.length >= 3) {
-    const xs = items.map((it) => it.tb.x + it.tb.w / 2);
+    const xs = items.map((it) => contentCenter(it));
     for (let i = 0; i + 2 < xs.length; i++) {
       const a = xs[i];
       const b = xs[i + 2];
@@ -319,7 +364,7 @@ export function buildBlueprint(lines, W, H, opts = {}) {
         tasks.push(gtask);
         g.task = gtask;
         for (const it of items)
-          if (Math.abs(it.tb.x + it.tb.w / 2 - pos) < 40 && it.task) {
+          if (Math.abs(contentCenter(it) - pos) < 40 && it.task) {
             it.task.spec.snap = g;
             g.deps.push(it.task);
           }
@@ -396,8 +441,12 @@ export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
   const st = styleOf(styleName);
   const labels = opts.decorLabels !== false;
   const docH = opts.docH || Math.max(...lineTop.values(), H) + H;
-  const bands = items.filter((x) => x.kind === "text").map((x) => ({ top: x.y - 22, bottom: x.y + x.h + 22 }));
-  const free = (y) => !bands.some((b) => y > b.top && y < b.bottom);
+  // 2D 避让：多排版档位后行块只占画布一部分，装饰可以落在窄行两侧的空白，
+  // 只要不压到行块矩形（带 padding）即可。
+  const blocks = items
+    .filter((x) => x.kind === "text")
+    .map((x) => ({ l: x.x - 18, r: x.x + x.w + 18, t: x.y - 20, b: x.y + x.h + 20 }));
+  const freeAt = (x, y) => !blocks.some((bk) => x > bk.l && x < bk.r && y > bk.t && y < bk.b);
   const density = opts.decorDensity == null ? 1 : opts.decorDensity;
   if (density <= 0) return out; // 装饰关闭
   const want = clamp(Math.round(((W * docH) / 78000) * density), 10, Math.round(52 * density) || 52);
@@ -409,7 +458,7 @@ export function buildIdleDecor(lines, items, lineTop, W, H, opts = {}) {
     const side = h0 < 0.5 ? 0 : 1;
     const x = side === 0 ? hr(opts.seed, slot, 701, W * 0.02, W * 0.19) : hr(opts.seed, slot, 702, W * 0.81, W * 0.98);
     const y = hr(opts.seed, slot, 703, 50, docH - 60);
-    if (!free(y)) { slot++; continue; }
+    if (!freeAt(x, y)) { slot++; continue; }
     const s = clamp(H * hr(opts.seed, slot, 704, 0.016, 0.036), 10, 34);
     const kind = pickDecor(styleName, opts.seed, slot, 2);
     const d = makeDecor(kind, {

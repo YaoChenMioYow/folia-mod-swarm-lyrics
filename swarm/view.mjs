@@ -351,7 +351,7 @@ export class View {
       }
     }
     if (it.scale !== 1) {
-      const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : 0);
+      const ox = it.tb.x - it.x + (it.align === "center" ? it.tb.w / 2 : it.align === "right" ? it.tb.w : 0);
       n.style.transformOrigin = `${ox}px ${it.tb.y - it.y}px`;
     }
     // 透明度 = 已唱淡出 × 当前句聚焦（非当前句压暗）

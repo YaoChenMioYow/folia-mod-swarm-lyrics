@@ -142,6 +142,40 @@ console.log("# 主题色板与逐字着色");
   ok(decos.length > 0 && new Set(decos).size >= 2, `装饰线用多色（${new Set(decos).size} 色）`);
 }
 
+// ---------------------------------------------------------- 多档排版多样性
+console.log("# 排版档位多样性（学 cinerama 六档）");
+{
+  const mk = (n) =>
+    normLines(
+      Array.from({ length: n }, (_, i) => ({
+        startTime: i * 4, endTime: i * 4 + 3.4,
+        fullText: `第${"一二三四五六七八九十"[i % 10]}句歌词内容测试`,
+      })),
+    );
+  const bp = buildBlueprint(mk(14), 1280, 800, { accent: "#ff8a3d", fg: "#fff4e6", seed: 7, decorDensity: 0 });
+  const texts = bp.items.filter((x) => x.kind === "text");
+  const kinds = texts.map((t) => t.layoutKind);
+  ok(new Set(kinds).size >= 5, `用到 ≥5 种排版档（got ${new Set(kinds).size}: ${[...new Set(kinds)].join(",")}）`);
+  ok(texts.every((t) => typeof t.layoutKind === "string"), "每行都有 layoutKind");
+  // 相邻不重复
+  ok(!kinds.some((k, i) => i > 0 && k === kinds[i - 1]), "相邻行排版档不重复");
+  // 落点分散（不是全挤在同一条垂直线上）
+  const lefts = texts.map((t) => t.x);
+  ok(Math.max(...lefts) - Math.min(...lefts) > 1280 * 0.1, `行左边界分散（范围 ${Math.max(...lefts) - Math.min(...lefts)}px）`);
+  // 字号有层次
+  const fss = texts.map((t) => Math.round(t.fs));
+  ok(Math.max(...fss) - Math.min(...fss) > 8, `字号有层次（${Math.min(...fss)}~${Math.max(...fss)}）`);
+  // 对齐方式不止 center
+  const aligns = new Set(texts.map((t) => t.align));
+  ok(aligns.size >= 2, `对齐方式多样（${[...aligns].join(",")}）`);
+  // 首行/标题行恒为居中
+  ok(texts[0].layoutKind === "center", "首行为居中档");
+  // 确定性：同 seed 同结果
+  const bp2 = buildBlueprint(mk(14), 1280, 800, { accent: "#ff8a3d", fg: "#fff4e6", seed: 7, decorDensity: 0 });
+  const kinds2 = bp2.items.filter((x) => x.kind === "text").map((t) => t.layoutKind);
+  ok(JSON.stringify(kinds) === JSON.stringify(kinds2), "同 seed 排版确定性（seek 不洗牌）");
+}
+
 // ---------------------------------------------------------- 色板派生（不混入固定蓝）
 console.log("# buildPalette 主题派生");
 {
