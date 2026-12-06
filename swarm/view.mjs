@@ -272,7 +272,7 @@ export class View {
       const path = (svg.firstChild && svg.firstChild.firstChild) || svg.firstChild;
       if (path && path.setAttribute) {
         path.setAttribute("d", d);
-        path.setAttribute("stroke", it.stroke || "#0D99FF");
+        path.setAttribute("stroke", it.stroke || this.fallbackColor());
         path.setAttribute("stroke-width", it.sw || 1.4);
         path.setAttribute("stroke-linecap", "square");
         path.setAttribute("fill", "none");
@@ -364,7 +364,7 @@ export class View {
     if (it.halo !== it._halo) {
       it._halo = it.halo;
       if (it.halo > 0.01) {
-        const c = it.haloColor || "#0D99FF";
+        const c = it.haloColor || this.fallbackColor();
         const a = (it.halo * 0.55).toFixed(3);
         n.style.filter = `drop-shadow(0 0 ${(it.halo * 22).toFixed(1)}px ${c}${Math.round(it.halo * 140).toString(16).padStart(2, "0")})`;
         n.style.opacity = "1";
@@ -407,7 +407,7 @@ export class View {
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       const isLast = i === parts.length - 1;
-      const col = p.color || it.stroke || "#0D99FF";
+      const col = p.color || it.stroke || this.fallbackColor();
       // 最后一段生长：按 grow 比例截断
       const drawAttr = isLast && growing ? ` pathLength="1" stroke-dasharray="1" stroke-dashoffset="${(1 - it.grow).toFixed(4)}"` : dash;
       const common = `stroke="${p.grad ? `url(#${gid}-g)` : col}" stroke-width="${p.sw || sw}" fill="${p.fill || "none"}" stroke-linecap="round" stroke-linejoin="round" opacity="${p.op == null ? 1 : p.op}"${drawAttr}`;
@@ -445,6 +445,17 @@ export class View {
       }
     }
     return defs + halo + body;
+  }
+
+  // 兜底色：优先宿主的 accent 变量，其次 --fg，绝不写死某个色
+  fallbackColor() {
+    try {
+      const acc = getComputedStyle(this.host).getPropertyValue("--accent").trim();
+      if (acc) return acc;
+      const fg = getComputedStyle(this.host).getPropertyValue("--fg").trim();
+      if (fg) return fg;
+    } catch { /* 忽略 */ }
+    return "#f4f4f5";
   }
 
   renderCursors(E) {
@@ -647,7 +658,7 @@ export class View {
         const y = b.y + it.tb.h + 6;
         const cx = b.x + w / 2;
         const half = (w / 2) * this.progress;
-        const col = it.rowTint || "#0D99FF";
+        const col = it.rowTint || this.fallbackColor();
         s += `<line x1="${f1(cx - half)}" x2="${f1(cx + half)}" y1="${f1(y - vp.sy)}" y2="${f1(y - vp.sy)}" stroke="${col}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>`;
       }
     }

@@ -36,6 +36,7 @@ export class Engine {
     this.lastT = null;
     this.tv = { x: 0, y: 0 };
     this.mouse = null;
+    this.mouseFollow = true;
     this.retired = 0;
     this.doneCount = 0;
     this.waitCount = 0;
@@ -422,6 +423,39 @@ export class Engine {
         this.cursors.filter((c) => c.follow),
       );
 
+    // 鼠标交互：空闲（无任务、非离场）光标实时被鼠标吸引/回避——
+    // 不占用它们的 idle 生成器，只做一次轻量速度修正，避免与 moveTo 抢坐标
+    if (this.mouse && this.started && this.mouseFollow !== false) {
+      const m = this.fromViewport(this.mouse.x, this.mouse.y);
+      const R0 = 54;
+      let idleCursors = 0;
+      for (const c of this.cursors) {
+        if (c.task || c.leaving || c.follow) continue;
+        idleCursors++;
+        const vx = c.x - m.x;
+        const vy = c.y - m.y;
+        const d = Math.hypot(vx, vy) || 0.01;
+        if (d < R0) {
+          // 太近：推开（与 flock 的鼠标回避同款）
+          const nx = vx / d;
+          const ny = vy / d;
+          c.x = m.x + nx * R0;
+          c.y = m.y + ny * R0;
+          c.vx = nx * 320;
+          c.vy = ny * 320;
+          c.shape = "arrow";
+        } else if (d < R0 * 5) {
+          // 附近：轻微朝向鼠标漂（引力随距离衰减），保持环绕感
+          const pull = (1 - d / (R0 * 5)) * 42;
+          c.x += (vx / d) * -pull * dt;
+          c.y += (vy / d) * -pull * dt;
+        }
+      }
+      this._mouseNear = idleCursors;
+    } else {
+      this._mouseNear = 0;
+    }
+
     this.spawnCooldown -= dt;
     // 积压感知：可见区内待建字越多（唱得越快），叫来的鼠标越多
     let visiblePending = 0;
@@ -704,6 +738,17 @@ export class Engine {
 
   *idle(c) {
     for (;;) {
+      // 鼠标在场：空闲光标围着鼠标转（原版 Swarm 的招牌交互），保持回避半径不被压住
+      if (this.mouse && this.mouseFollow !== false) {
+        const m = this.fromViewport(this.mouse.x, this.mouse.y);
+        const R = 70 + c.orbit * 0.75;
+        const a = c.orbit + this.time * (0.35 + c.spin * 0.12);
+        const p = { x: m.x + Math.cos(a) * R, y: m.y + Math.sin(a) * R * 0.72 };
+        yield* this.moveTo(c, p, { speed: 0.55, bend: 0 });
+        let w = rand(0.08, 0.22);
+        while (w > 0) w -= yield;
+        continue;
+      }
       const vp = this.vp;
       const top = this.viewTop;
       const bot = this.viewBot;

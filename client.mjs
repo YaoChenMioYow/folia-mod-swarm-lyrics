@@ -15,16 +15,21 @@ import { Sound } from "./swarm/sound.mjs";
 import { buildBlueprint, normLines, buildPalette, makeIdleDecorAt } from "./swarm/lyricsTasks.mjs";
 import { BLUE, clamp } from "./swarm/util.mjs";
 
+// 颜色默认留空 = 跟随当前主题；用户显式选色才覆盖
 const DEFAULTS = {
   sound: false,
   density: 1,
   speed: "1",
-  textColor: "#f4f4f5",
-  accent: "#0D99FF",
+  textColor: "",
+  accent: "",
   decorStyle: "random",
   decorDensity: 1,
   decorLabels: true,
+  mouseFollow: true,
 };
+
+// 合法 hex 判断（空串视为「跟随主题」）
+const isHex = (v) => /^#[0-9a-fA-F]{6}$/.test(String(v || ""));
 
 const SETTINGS = [
   {
@@ -45,13 +50,13 @@ const SETTINGS = [
   {
     key: "textColor", type: "color", defaultValue: DEFAULTS.textColor,
     label: { "zh-CN": "歌词颜色", en: "Lyrics color" },
-    description: { "zh-CN": "清不掉就填一个接近主题的值。", en: "Used when not following the theme." },
+    description: { "zh-CN": "默认跟随主题主色；选一个颜色才覆盖。", en: "Follows the theme primary color unless you pick one." },
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
     key: "accent", type: "color", defaultValue: DEFAULTS.accent,
     label: { "zh-CN": "强调色", en: "Accent" },
-    description: { "zh-CN": "标题行与参考线框的颜色。", en: "Headline color and selection boxes." },
+    description: { "zh-CN": "默认跟随主题强调色；选一个颜色才覆盖。", en: "Follows the theme accent unless you pick one." },
     group: { "zh-CN": "外观", en: "Appearance" },
   },
   {
@@ -78,6 +83,12 @@ const SETTINGS = [
     label: { "zh-CN": "标注文字", en: "Annotation labels" },
     description: { "zh-CN": "尺寸/坐标/角度等设计标注数字。", en: "Dimension, coordinate and angle labels." },
     group: { "zh-CN": "装饰", en: "Decoration" },
+  },
+  {
+    key: "mouseFollow", type: "boolean", defaultValue: DEFAULTS.mouseFollow,
+    label: { "zh-CN": "鼠标吸引光标", en: "Cursors follow pointer" },
+    description: { "zh-CN": "空闲光标围着鼠标转并轻轻躲开，关掉就自由漂移。", en: "Idle cursors orbit the pointer and shy away from it." },
+    group: { "zh-CN": "集群", en: "Swarm" },
   },
   {
     key: "sound", type: "boolean", defaultValue: DEFAULTS.sound,
@@ -121,6 +132,7 @@ const mountStage = (folium, container, ctx) => {
   const view = new View(host, W0, H0);
   const engine = new Engine(view, { density: Number(settings.density) || 1 });
   engine.speed = Number(settings.speed) || 1;
+  engine.mouseFollow = settings.mouseFollow !== false;
 
   let sfx = null;
   const ensureSfx = () => {
@@ -150,8 +162,8 @@ const mountStage = (folium, container, ctx) => {
       if (folium.theme && folium.theme.resolveFontWeight) fontWeight = Math.max(500, folium.theme.resolveFontWeight(t, 700));
     } catch { /* 宿主无该 API 时用兜底 */ }
     return {
-      accent: /^#[0-9a-fA-F]{6}$/.test(String(settings.accent || "")) ? settings.accent : (t.accentColor || BLUE),
-      fg: /^#[0-9a-fA-F]{6}$/.test(String(settings.textColor || "")) ? settings.textColor : (t.primaryColor || "#f4f4f5"),
+      accent: isHex(settings.accent) ? settings.accent : (t.accentColor || t.primaryColor || BLUE),
+      fg: isHex(settings.textColor) ? settings.textColor : (t.primaryColor || "#f4f4f5"),
       secondary: t.secondaryColor || "#a1a1aa",
       wordColors: Array.isArray(t.wordColors) ? t.wordColors : null,
       fontStack,
@@ -163,12 +175,13 @@ const mountStage = (folium, container, ctx) => {
 
   const themeSig = () => {
     const t = ctx.getTheme() || {};
-    return `${t.primaryColor || ""}|${t.accentColor || ""}|${settings.textColor}|${settings.accent}`;
+    return `${t.primaryColor || ""}|${t.accentColor || ""}|${t.secondaryColor || ""}|${settings.textColor}|${settings.accent}`;
   };
 
   const applyThemeVars = () => {
-    const { fg, daylight } = themeOf();
+    const { fg, accent, daylight } = themeOf();
     host.style.setProperty("--fg", fg);
+    host.style.setProperty("--accent", accent);
     host.style.setProperty("--ph", daylight ? "#D9D9DE" : "#3B3D42");
     view.stage.classList.toggle("daylight", Boolean(daylight));
     // 四边环辉光：用主题强调色（三层同心，浓度递降）
@@ -435,6 +448,8 @@ const mountStage = (folium, container, ctx) => {
     }
     engine.density = Number(settings.density) || 1;
     engine.speed = Number(settings.speed) || 1;
+    engine.mouseFollow = settings.mouseFollow !== false;
+    if (!engine.mouseFollow) engine.mouse = null;
     if (settings.sound) ensureSfx();
     else if (sfx) sfx.setOn(false);
   });

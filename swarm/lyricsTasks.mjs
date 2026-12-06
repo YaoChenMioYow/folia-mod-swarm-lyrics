@@ -36,12 +36,33 @@ export function buildPalette(opts = {}) {
   push(opts.fg);
   push(opts.accent);
   push(opts.secondary);
-  if (list.length < 3) {
-    push("#f4f4f5");
-    push("#0D99FF");
+  // 色板不足时从主题色**派生**（明暗/饱和度变体），而不是塞固定蓝色——
+  // 否则任何主题都会混进 Figma 蓝，看着「偏蓝」
+  if (list.length && list.length < 3) {
+    const base = list[0];
+    const rgb = hexToRgbArr(base);
+    if (rgb) {
+      list.push(rgbToHex(mixRgb(rgb, [255, 255, 255], 0.42)));
+      list.push(rgbToHex(mixRgb(rgb, [0, 0, 0], 0.22)));
+    }
+  }
+  if (list.length < 2) {
+    push(opts.fg || "#f4f4f5");
+    push(opts.accent || opts.fg || "#f4f4f5");
   }
   return list;
 }
+
+// 颜色工具（palette 派生用）
+const hexToRgbArr = (hex) => {
+  const v = String(hex || "").replace("#", "");
+  if (v.length === 3) return [parseInt(v[0] + v[0], 16), parseInt(v[1] + v[1], 16), parseInt(v[2] + v[2], 16)];
+  if (v.length >= 6) return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+  return null;
+};
+const mixRgb = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const rgbToHex = (rgb) =>
+  "#" + rgb.map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0")).join("");
 
 /** 按长度在色板里取第 t（0~1）个颜色（线性插值于相邻色之间）。 */
 export function pickColor(palette, t) {

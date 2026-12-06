@@ -142,6 +142,26 @@ console.log("# 主题色板与逐字着色");
   ok(decos.length > 0 && new Set(decos).size >= 2, `装饰线用多色（${new Set(decos).size} 色）`);
 }
 
+// ---------------------------------------------------------- 色板派生（不混入固定蓝）
+console.log("# buildPalette 主题派生");
+{
+  // 主题只给一个色 + fg：应派生出明暗变体，而不是塞 #0D99FF
+  const pal = buildPalette({ fg: "#f4f4f5", accent: "#ff5c8a" });
+  ok(!pal.includes("#0d99ff") && !pal.includes("#0D99FF"), "不混入固定 Figma 蓝");
+  ok(pal.length >= 3, `派生到 ≥3 色（got ${pal.length}: ${pal.join(",")}）`);
+  ok(pal[0] === "#f4f4f5", "首色 = 主题文本色");
+  ok(new Set(pal).size === pal.length, "色板无重复");
+  // 只给 accent：派生亮/暗变体
+  const pal2 = buildPalette({ accent: "#c084fc" });
+  ok(pal2.includes("#c084fc") && pal2.length >= 3, `单色也能派生（${pal2.join(",")}）`);
+  // 三个主题色齐全时直接用主题色
+  const pal3 = buildPalette({ fg: "#f4f4f5", accent: "#ff5c8a", secondary: "#7dd3fc" });
+  ok(pal3[0] === "#f4f4f5" && pal3[1] === "#ff5c8a" && pal3[2] === "#7dd3fc", "三色齐全时全用主题色");
+  // wordColors 优先
+  const pal4 = buildPalette({ fg: "#fff", accent: "#000", wordColors: ["#ff0000", "#00ff00"] });
+  ok(pal4[0] === "#ff0000" && pal4[1] === "#00ff00", "wordColors 优先");
+}
+
 // ---------------------------------------------------------- buildTitleCard
 console.log("# buildTitleCard");
 {
